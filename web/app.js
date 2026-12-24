@@ -828,6 +828,34 @@ $('b-uilog').onclick = async () => {
   } catch (e) { log('warn', e.message); }
 };
 
+// ------------------------------------------------------------------ collapsible panels
+// Every panel's heading opens and closes it, like the Screen map section; the window remembers.
+function makeCollapsible() {
+  const closed = new Set(JSON.parse(localStorage.getItem('closed-panels') || '[]'));
+  const save = () => localStorage.setItem('closed-panels', JSON.stringify([...closed]));
+  for (const panel of document.querySelectorAll('.tab-body .panel')) {
+    const h = panel.querySelector(':scope > h3');
+    if (!h) continue;
+    const name = (panel.closest('.tab-body').id + ':' + (h.firstChild.textContent || '').trim()).toLowerCase();
+    h.classList.add('toggle');
+    h.setAttribute('role', 'button');
+    h.setAttribute('aria-expanded', closed.has(name) ? 'false' : 'true');
+    panel.classList.toggle('closed', closed.has(name));
+    h.addEventListener('click', (e) => {
+      if (e.target.closest('button, a, input, select')) return;   // links in the heading still work
+      const shut = panel.classList.toggle('closed');
+      h.setAttribute('aria-expanded', shut ? 'false' : 'true');
+      if (shut) closed.add(name); else closed.delete(name);
+      save();
+    });
+  }
+  // the Screen map section (a <details>) is remembered the same way
+  const map = $('map-sec');
+  if (localStorage.getItem('map-open') === '1') map.open = true;
+  map.addEventListener('toggle', () => localStorage.setItem('map-open', map.open ? '1' : '0'));
+}
+makeCollapsible();
+
 // ------------------------------------------------------------------ tabs
 function selectTab(name) {
   document.body.dataset.tab = name;
