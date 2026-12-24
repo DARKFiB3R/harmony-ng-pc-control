@@ -139,6 +139,7 @@ details.sec > summary b { color: #e6e8ee; margin-left: auto; }
 .bar i { display: block; height: 100%; width: 0; background: var(--red); transition: width .3s; }
 .predline .ambc { color: var(--amber); }
 .sec-body { padding: 0 8px 8px; max-height: 220px; overflow-y: auto; }
+.sec-head { padding: 0 8px 8px; align-items: center; }
 .bk-mini { margin-top: 8px; display: grid; grid-template-columns: auto 1fr auto; gap: 4px 10px; align-items: center; }
 .bk-mini b { font-weight: 600; }
 input.txt { background: #262a34; color: #e6e8ee; border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; font: inherit; width: 230px; }

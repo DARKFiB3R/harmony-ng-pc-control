@@ -188,10 +188,21 @@ export function mapProgress(p) {
 
 function drawPages(st) {
   const tb = $('map-pages');
-  const pages = (st.pages_list || []).slice().sort((a, b) => a.label.localeCompare(b.label) || a.key.localeCompare(b.key));
+  const pages = (st.pages_list || []).slice().sort((a, b) => a.label.localeCompare(b.label) ||
+    a.key.localeCompare(b.key, undefined, { numeric: true }));
   tb.replaceChildren(...pages.map((p) => {
     const where = p.key.split('|')[1] || p.key;
-    const label = el('span', '', p.label);
+    // Tell pages with the same name apart: which device or activity, and how far the list is scrolled.
+    const bits = [];
+    for (const part of where.split('/').slice(1)) {
+      let m;
+      if ((m = /^dev(\d+)$/.exec(part))) bits.push(`device ${Number(m[1]) + 1}`);
+      else if ((m = /^act(-?\d+)$/.exec(part)) && m[1] !== '-1') bits.push(`activity ${Number(m[1]) + 1}`);
+      else if ((m = /^list(\d+)$/.exec(part)) && m[1] !== '0') bits.push(`scrolled ${m[1]} px`);
+      else if ((m = /^menu(\d+)$/.exec(part))) bits.push('menu open');
+      else if ((m = /^home(\d+)$/.exec(part))) bits.push(`home ${m[1]}`);
+    }
+    const label = el('span', '', p.label + (bits.length ? ` (${bits.join(', ')})` : ''));
     label.title = where;
     const age = el('span', p.stale ? 'ambc' : 'okc', p.stale ? `may be out of date (${p.stale})` : ago(p.seen));
     let act;
