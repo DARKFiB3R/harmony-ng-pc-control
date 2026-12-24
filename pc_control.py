@@ -27,6 +27,7 @@ import os
 from pathlib import Path
 import queue
 import secrets
+import socket
 import shutil
 import socketserver
 import struct
@@ -50,6 +51,7 @@ W, H = 240, 320
 FRAME_BYTES = W * H * 2
 
 HOST = "root@192.168.2.1"
+PC_IP = "192.168.2.2"     # ARES's side of the USB Ethernet link
 SSH = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "LogLevel=ERROR",
        "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3",
        "-o", "UserKnownHostsFile=~/.ssh/harmony_ng_known_hosts", "-o", "StrictHostKeyChecking=yes",
@@ -359,6 +361,7 @@ class Controller:
     def __init__(self, argv_factory, bus, screens=None):
         self.argv_factory = argv_factory
         self.map = screens       # screen_map.ScreenMap, or None
+        self.pc_ip = PC_IP       # None with the simulator: there is no USB link to wait for
         self.bus = bus
         self.settings = dict(DEFAULT_SETTINGS)
         try:
@@ -427,10 +430,40 @@ class Controller:
     def run(self):
         threading.Thread(target=self.screen_loop, daemon=True).start()
         threading.Thread(target=self.input_loop, daemon=True).start()
+        link_since = None
         while not self.stop.is_set():
+            if self.connected:
+                self.stop.wait(1.0)
+                continue
+            # Until Windows gives the USB adapter its address there is nothing to connect to:
+            # look twice a second (a local check, no traffic to the remote) and go the moment it's there.
+            if not self.link_present():
+                if link_since is not None or self.status != "offline":
+                    self.set_status("offline", f"Waiting for the 950's USB connection ({self.pc_ip} isn't on this PC yet). "
+                                               "Plug the remote in; it connects as soon as Windows has the adapter up.")
+                link_since = None
+                self.stop.wait(0.5)
+                continue
+            if link_since is None:
+                link_since = time.monotonic()
+                if self.pc_ip:
+                    self.log("info", f"USB link up ({self.pc_ip}); connecting")
+            self.connect()
+            if self.connected and self.pc_ip:
+                self.log("info", f"connected {time.monotonic() - link_since:.1f} s after the USB link came up")
             if not self.connected:
-                self.connect()
-            self.stop.wait(1.0 if self.connected else 4.0)
+                self.stop.wait(1.5)   # the remote's SSH may still be starting, or it's waking
+
+    def link_present(self):
+        """True when this PC has its USB Ethernet address, so the 950 can be reached."""
+        if not self.pc_ip:
+            return True
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind((self.pc_ip, 0))
+            return True
+        except OSError:
+            return False
 
     def connect(self):
         self.set_status("connecting")
@@ -1206,6 +1239,8 @@ def main(argv=None):
     bus = Bus()
     screens = screen_map.ScreenMap(HERE / ("screen-map-sim.sqlite" if args.sim else "screen-map.sqlite"))
     ctl = Controller(argv_factory, bus, screens)
+    if args.sim:
+        ctl.pc_ip = None
     Handler.ctl = ctl
     Handler.token = secrets.token_urlsafe(24)
     server = None

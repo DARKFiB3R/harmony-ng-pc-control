@@ -397,5 +397,16 @@ class Predictions(unittest.TestCase):
         self.assertEqual(ctl.learn_from, ("activities/list0", "key:102"))   # still learns while off
 
 
+class UsbLink(unittest.TestCase):
+    def test_link_present_is_a_local_address_check(self):
+        ctl = pc.Controller(lambda: ["true"], pc.Bus())
+        ctl.pc_ip = "127.0.0.1"
+        self.assertTrue(ctl.link_present())
+        ctl.pc_ip = "192.0.2.77"          # a documentation address no PC has
+        self.assertFalse(ctl.link_present())
+        ctl.pc_ip = None                  # the simulator
+        self.assertTrue(ctl.link_present())
+
+
 if __name__ == "__main__":
     unittest.main()
