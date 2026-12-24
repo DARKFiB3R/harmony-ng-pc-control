@@ -1,6 +1,6 @@
 # 950 PC Control
 
-This is a desktop app running in Edge for the Harmony Elite 950, allowing you (or an AI agent) to easily see the remote's exact screen on your PC and drive it with your mouse and keyboard or via the command-line over the USB Ethernet connection.
+This is a desktop app running in Edge for the Harmony Elite 950, allowing you (or an AI agent) to see and interact with the remote's UI on your PC and drive it with your mouse and keyboard or via the command-line over the USB Ethernet connection.
 
 <img width="1136" height="1368" alt="950 PC Control" src="https://github.com/user-attachments/assets/046f3673-ec55-4605-949d-d4e8cd75462c" />
 
