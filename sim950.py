@@ -274,6 +274,10 @@ def main():
             sim_irq[1] = now()
             line(f"IRQ  58:  {sim_irq[0]}     cp_intc  musb-hdrc")
             line("@@END")
+        elif cmd == "pcc_rf":
+            line(json.dumps({"version": 1, "devices": [{"id": str(i + 1), "name": n} for i, n in enumerate(
+                ("Amplifier", "TV", "Media player", "Game console", "Blu-ray", "Projector"))]}))
+            line("@@END")
         elif cmd == "pcc_conf":
             line("CONF " + info())
             line("@@END")

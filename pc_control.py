@@ -117,6 +117,7 @@ pcc_info() {
   for k in theme theme_auto theme_day theme_night night_start night_end; do echo -n " $k=$($B sed -n "s/^$k=//p" $C)"; done
 }
 pcc_conf() { echo "CONF $(pcc_info)"; echo "@@END"; }
+pcc_rf() { cat /data/remote_rf_config.json 2>/dev/null; echo; echo "@@END"; }
 pcc_irq() { echo "IRQ $($B sed -n '/musb/{p;q}' /proc/interrupts)"; echo "@@END"; }
 pcc_chk() {
   st=$($UI state 2>&1); echo "S $st"; echo "C $($B head -n 1 /proc/stat)"
@@ -579,6 +580,7 @@ class Controller:
         self.map_running = False
         self.map_skipped = 0
         self.map_last_ok = False
+        self.device_names = []        # the remote's devices, in its own order (from the Hub's sync)
         self.needs_activity = set()   # pages Map the UI skipped because no activity was on (by view)
         self.activity_ready = False   # ...and you're on one of them now, so they can be mapped
         self.map_stop = threading.Event()
@@ -703,6 +705,10 @@ class Controller:
         self.connected = True
         self.update_remote_info(hello)
         self.conf_at = time.monotonic()
+        try:
+            self.read_devices()
+        except (ChannelError, OSError):
+            pass
         self.log("info", f"connected in {1000 * (time.monotonic() - t0):.0f} ms: remote_ui PID {hello.get('ui_pid') or '?'}, "
                          f"helper {hello.get('version') or 'missing'}, stride {hello.get('stride')}")
         if hello.get("version") != HELPER_VERSION:
@@ -1058,6 +1064,19 @@ class Controller:
                 self.irq_high = self.irq_high + 1 if self.irq_s > IRQ_HIGH else 0
                 self.bus.publish("usb", {"irq_s": self.irq_s, "high": self.irq_high >= 2, "apps": watch_load.last})
 
+    def read_devices(self):
+        """The remote's device list from /data/remote_rf_config.json (what the Hub synced to it). Read only."""
+        with self.scr.lock:
+            self.scr.send("pcc_rf")
+            lines, _ = self.scr.lines_until("@@END", time.monotonic() + 10)
+        try:
+            cfg = json.loads("".join(lines))
+            self.device_names = [str(d.get("name") or f"device {i + 1}") for i, d in enumerate(cfg.get("devices") or [])]
+        except (ValueError, AttributeError):
+            self.log("warn", "couldn't read the remote's device list; finding the devices by trying each number")
+            self.device_names = []
+        return self.device_names
+
     def busy_backup(self):
         return bool(self.on_remote_change and getattr(self.on_remote_change, "__self__", None) and
                     self.on_remote_change.__self__.busy.get("950"))
@@ -1077,7 +1096,11 @@ class Controller:
                 olds.add(p["ui"][:8])
             elif hub and p.get("hub") and p["hub"] != hub and screen_map.view_of(p["key"]) in screen_map.HUB_VIEWS:
                 why, stale_hub = "Hub settings changed", stale_hub + 1
-            mine.append({"key": p["key"], "label": p["label"], "seen": p["seen"], "stale": why,
+            label = p["label"]
+            m = re.search(r"/dev(\d+)/", p["key"])
+            if m and int(m.group(1)) < len(self.device_names):
+                label = f"Devices › {self.device_names[int(m.group(1))]}"
+            mine.append({"key": p["key"], "label": label, "seen": p["seen"], "stale": why,
                          "route": bool(self.map.route_to(p["key"]))})
         reasons = []
         if stale_ui:
@@ -1146,14 +1169,20 @@ class Controller:
                 if self.map_stop.is_set() or not self.connected:
                     break
                 if kind == "devices":
-                    # Each device's page, by number, until the remote refuses one (no more devices).
-                    # Opening a device's page only shows its commands; nothing is sent to the device.
+                    # Each device's page, by number. The remote's own device list says how many; without
+                    # it, until the remote refuses one. Opening a device's page only shows its commands;
+                    # nothing is sent to the device.
+                    try:
+                        names = self.read_devices()
+                    except (ChannelError, OSError):
+                        names = []
                     n -= 1
-                    for d in range(MAX_DEVICES):
+                    for d in range(len(names) if names else MAX_DEVICES):
                         if self.map_stop.is_set() or not self.connected:
                             break
                         n += 1
-                        ok = step({"kind": "go", "dest": "device", "index": d, "quiet_map": True}, f"device {d + 1}")
+                        ok = step({"kind": "go", "dest": "device", "index": d, "quiet_map": True},
+                                  names[d] if d < len(names) else f"device {d + 1}")
                         if not ok:
                             self.map_skipped -= 1      # the end of the list, not a skipped page
                             n -= 1

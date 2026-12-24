@@ -196,7 +196,7 @@ function drawPages(st) {
     const bits = [];
     for (const part of where.split('/').slice(1)) {
       let m;
-      if ((m = /^dev(\d+)$/.exec(part))) bits.push(`device ${Number(m[1]) + 1}`);
+      if ((m = /^dev(\d+)$/.exec(part))) { if (!p.label.startsWith('Devices ›')) bits.push(`device ${Number(m[1]) + 1}`); }
       else if ((m = /^act(-?\d+)$/.exec(part)) && m[1] !== '-1') bits.push(`activity ${Number(m[1]) + 1}`);
       else if ((m = /^list(\d+)$/.exec(part)) && m[1] !== '0') bits.push(`scrolled ${m[1]} px`);
       else if ((m = /^menu(\d+)$/.exec(part))) bits.push('menu open');
