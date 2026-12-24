@@ -2,7 +2,7 @@
 
 This is a desktop app running in Edge for the Harmony Elite 950, allowing you (or an AI agent) to see and interact with the remote's UI on your PC and drive it with your mouse and keyboard or via the command-line over the USB Ethernet connection.
 
-<img width="1136" height="1368" alt="950 PC Control" src="https://github.com/user-attachments/assets/046f3673-ec55-4605-949d-d4e8cd75462c" />
+<img width="1136" height="1368" alt="950 PC Control" src="https://github.com/user-attachments/assets/4e37c3f7-b07b-49d6-83f0-9d9720092951" />
 
 
 The window displays your remote hardware using [Harmony-NX](https://github.com/DARKFiB3R/harmony-nx) (Gloss or Flat body, Shaded or Flat buttons), with the 950's live screen in its LCD at real size (240×320), and a debug console beside it. The console has two tabs: **Remote** (the controls below) and **GitHub** (harmony-ng PRs, CI, reviews and releases, with alerts; see [The GitHub tab](#the-github-tab)).
