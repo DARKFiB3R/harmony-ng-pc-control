@@ -1,6 +1,6 @@
 # 950 PC Control
 
-This is a desktop app running in Edge for the Harmony Elite 950, allowing you (or an AI agent) to see and interact with the remote's UI on your PC and drive it with your mouse and keyboard or via the command-line over the USB Ethernet connection.
+This is a desktop app for a Harmony Elite 950 running [Harmony-NG](https://github.com/Harmony-NG/harmony-ng), the open firmware for Logitech Harmony Hubs and remotes, allowing you (or an AI agent) to see the remote's exact screen on your PC and drive it with your mouse and keyboard, or from the command line, over the remote's USB Ethernet connection. It runs in its own Edge window and talks to Harmony-NG's input automation service on the remote.
 
 <img width="1136" height="1368" alt="950 PC Control" src="https://github.com/user-attachments/assets/4e37c3f7-b07b-49d6-83f0-9d9720092951" />
 
