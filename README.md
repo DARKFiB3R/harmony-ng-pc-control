@@ -50,6 +50,7 @@ py -3.13 pc_control.py --sim
 - **While moving:** how often frames come while the screen animates: *Settled only*, *2 fps* or *5 fps*. The settled frame is always fetched.
 - **Outside changes:** how often the app looks for changes nobody at the PC made, such as the clock, a Hub sync or a real finger: every *2 s*, *10 s* or *Off*. A look costs the remote one hash of the screen (about 10–20 ms of its CPU); a frame is sent only if the screen changed.
 - **Predicted screen:** *Off*, *Console line* (the default) or *Line + glow*, which also puts an amber (predicted) or grey (waiting) edge round the screen. See [The screen map](#the-screen-map).
+- **Touch trail:** *On* or *Off*: the red line that follows the mouse while you press or drag on the screen.
 - **Body** and **Buttons** change the remote's look.
 
 **Tools:** *Save screenshot* writes the current frame to `shots/` as a PNG, *Copy screenshot* puts it on the clipboard, and *Refresh screen* fetches a fresh frame.

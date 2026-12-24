@@ -9,7 +9,7 @@ const W = 240, H = 320, FRAME_MS = 12, MAX_SEGMENTS = 24, MAX_MS = 10000;
 const $ = (id) => document.getElementById(id);
 
 const ui = {
-  settings: { body: 'gloss', buttons: 'shaded', moving: '2fps', idle: '2s', github: '1m', predict: 'line' },
+  settings: { body: 'gloss', buttons: 'shaded', moving: '2fps', idle: '2s', github: '1m', predict: 'line', trail: 'on' },
   rf: false, keepAwake: false, inputOn: true,
   status: 'connecting', state: null, frameSeq: 0, screenOn: true,
   link: [], cpu: [], lastFrame: null, destinations: [],
@@ -408,6 +408,7 @@ function simplify(pts, maxSegs) {
 function drawTrail(pts) {
   const g = trailCanvas.getContext('2d');
   g.clearRect(0, 0, W, H);
+  if (ui.settings.trail === 'off') return;
   g.lineWidth = 3; g.lineCap = 'round'; g.lineJoin = 'round';
   g.strokeStyle = 'rgba(226,58,58,.85)';
   g.beginPath();

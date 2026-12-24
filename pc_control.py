@@ -86,7 +86,7 @@ HELPER_VERSION = "remote-ui-automation-v1"
 MOVING_FRAME_INTERVAL = {"settled": None, "2fps": 0.5, "5fps": 0.2}
 IDLE_INTERVAL = {"2s": 2.0, "10s": 10.0, "off": None}
 PREDICT = ("off", "line", "glow")   # predicted screen: off, console line only, line plus glow round the screen
-DEFAULT_SETTINGS = {"body": "gloss", "buttons": "shaded", "moving": "2fps", "idle": "2s", "github": "1m", "predict": "line"}
+DEFAULT_SETTINGS = {"body": "gloss", "buttons": "shaded", "moving": "2fps", "idle": "2s", "github": "1m", "predict": "line", "trail": "on"}
 
 # Shell functions defined once per SSH session (BusyBox ash on the 950).
 # Every reply ends with a sentinel line, so the bridge always knows where a
@@ -1087,7 +1087,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     elif k in DEFAULT_SETTINGS and isinstance(v, str):
                         allowed = {"body": ("gloss", "flat"), "buttons": ("shaded", "flat"),
                                    "moving": tuple(MOVING_FRAME_INTERVAL), "idle": tuple(IDLE_INTERVAL),
-                                   "github": tuple(github_watch.INTERVALS), "predict": PREDICT}[k]
+                                   "github": tuple(github_watch.INTERVALS), "predict": PREDICT, "trail": ("on", "off")}[k]
                         if v not in allowed:
                             raise ValueError(f"{k} must be one of {allowed}")
                         ctl.settings[k] = v
