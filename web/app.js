@@ -106,10 +106,16 @@ async function buildCard() {
     .pc950 .badge { position: absolute; left: 3px; bottom: 3px; padding: 1px 4px; border-radius: 3px; font: 8px/1.3 Consolas, monospace;
                     background: #000a; color: #9fe8b8; pointer-events: none; opacity: .85; }
     .pc950 .badge.stale { color: #ffd27a; }
-    .rfoff { opacity: .34 !important; filter: saturate(.3); }
-    .nope { opacity: .16 !important; filter: grayscale(1); cursor: not-allowed !important; }
-    .local950 { box-shadow: 0 0 0 1.5px #3cc27a, 0 2px 4px #0009 !important; }
-    .maybe950 { box-shadow: 0 0 0 1.5px #6b5320, 0 2px 4px #0009 !important; }
+    /* Every button keeps its normal look. A button that needs pointing out gets a glowing glyph:
+       green = acts on the remote itself, amber = acts on the remote only in Settings and Pairing. */
+    .nope { cursor: not-allowed !important; }
+    /* The card greys out what its demo can't use (home-control placeholders, DVR); here they all work. */
+    .rb-placeholder, .rb:disabled { opacity: 1 !important; cursor: pointer !important; }
+    #dvr-b { color: inherit !important; opacity: 1 !important; }
+    .local950 { color: #eafff2 !important; text-shadow: 0 0 4px #3cc27a, 0 0 9px #3cc27acc !important; }
+    .local950 svg { filter: drop-shadow(0 0 2px #3cc27a) drop-shadow(0 0 4px #3cc27a); }
+    .maybe950 { color: #fff3dc !important; text-shadow: 0 0 4px #f0a020, 0 0 9px #f0a020cc !important; }
+    .maybe950 svg { filter: drop-shadow(0 0 2px #f0a020) drop-shadow(0 0 4px #f0a020); }
     .pressed950 { filter: brightness(1.6) !important; }
     .pc950 .mark { position: absolute; inset: 0; pointer-events: none; }
     .pc950.glow.pred-map .mark { box-shadow: inset 0 0 0 2px #f0a020, inset 0 0 12px #f0a020aa; }

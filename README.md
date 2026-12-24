@@ -31,7 +31,7 @@ py -3.13 pc_control.py --sim
 ## Using it
 
 - **On the screen:** click = tap, hold = long press, drag or flick = swipe, wheel = scroll. The remote acts when you let go; your drag keeps its timing, so a flick flies as far as it would under your finger.
-- **On the remote's keys:** click them. Activities and Devices (green edge) act on the remote. The rocker and home keys (amber edge) act on the remote in Settings and Pairing. Every other key goes to the Hub over RF, so it's dimmed and refused until you turn **RF keys** on. RF keys are off every time the app starts.
+- **On the remote's keys:** click them. Every key keeps its normal look; a key that needs pointing out has a glowing label or icon. Activities and Devices (green glow) act on the remote. The rocker and home keys (amber glow) act on the remote in Settings and Pairing. Every other key goes to the Hub over RF, so it's refused (with a line in Gestures) until you turn **RF keys** on; hover a key to see which kind it is. RF keys are off every time the app starts.
 - **Keyboard** (while the Remote tab is showing): A = Activities, D = Devices, W = wake. With RF keys on: arrows = D-pad, Enter = OK, Esc = Exit, M = Menu.
 - **Go to** opens one of 21 screens directly, without tapping through.
 - If the remote's screen has gone dark, a click on it only wakes the remote. Click again to act. That way you never touch a screen you can't see.
