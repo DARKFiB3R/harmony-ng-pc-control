@@ -593,5 +593,20 @@ class SharedMoves(unittest.TestCase):
         self.assertEqual(sm.page_shape("t|activity_commands/act3/list0"), "t|activity_commands/act*/list0")
 
 
+class RefusedMoves(unittest.TestCase):
+    def test_bad_home_jumps_are_dropped_on_open(self):
+        import os, tempfile
+        path = os.path.join(tempfile.mkdtemp(), "m.sqlite")
+        m = sm.ScreenMap(path)
+        m.learn_page("t|numpad/list0", "Numpad", bytes(sm.FRAME_BYTES))
+        m.learn_page("t|favorites/act1/list0", "Favorites", bytes(sm.FRAME_BYTES))
+        m.learn_move("t|numpad/list0", "go:favorites:0", "t|numpad/list0")            # refused: stayed on Numpad
+        m.learn_move("t|activities/list0", "go:favorites:0", "t|favorites/act1/list0")  # a real one
+        m.close()
+        m = sm.ScreenMap(path)
+        self.assertEqual(m.counts()["moves"], 1)
+        self.assertEqual(m.predict("t|numpad/list0", "go:favorites:0")[0], "t|favorites/act1/list0")
+
+
 if __name__ == "__main__":
     unittest.main()

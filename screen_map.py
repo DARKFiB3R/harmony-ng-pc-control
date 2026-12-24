@@ -121,6 +121,10 @@ class ScreenMap:
             CREATE TABLE IF NOT EXISTS moves (src TEXT, sig TEXT, dst TEXT, seen REAL, times INTEGER DEFAULT 1,
                                               PRIMARY KEY (src, sig));
         """)
+        # Jumps to the home pages learned from a refused jump (the remote stayed where it was): drop them.
+        for dest, view in (("activity-commands", "activity_commands"), ("numpad", "numpad"), ("favorites", "favorites"),
+                           ("gestures", "gestures"), ("activities", "activities"), ("devices", "devices")):
+            self.db.execute("DELETE FROM moves WHERE sig LIKE ? AND dst NOT LIKE ?", (f"go:{dest}:%", f"%|{view}/%"))
         # Pages stored before page names carried the theme can't be matched to one: drop them.
         self.db.execute("DELETE FROM pages WHERE key NOT LIKE '%|%'")
         self.db.execute("DELETE FROM moves WHERE src NOT LIKE '%|%' OR dst NOT LIKE '%|%'")

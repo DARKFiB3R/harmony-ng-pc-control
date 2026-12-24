@@ -1335,6 +1335,7 @@ class Controller:
                 status = "woke"
             self.receipt(action, status, "", reply, ms)
         else:
+            self.learn_from = None   # a refused action led nowhere: don't file it as a move
             why = (reply or {}).get("status") or "; ".join(other)[:200] or f"exit {rc}"
             self.receipt(action, "refused" if reply else "error", why, reply, ms)
         self.poke.set()
