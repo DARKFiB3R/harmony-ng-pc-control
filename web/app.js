@@ -454,7 +454,7 @@ function drawFrame(px) {
 // ('map'), or that it hasn't seen where this leads ('wait'). A drag is predicted here by
 // moving the last picture with the mouse. Any real picture newer than the guess replaces it.
 const HEADER = 36;   // rows a drag leaves in place (status bar and page title)
-let dragImg = null, dragAxis = null;
+let dragImg = null, dragAxis = null, dragPeek = { left: null, right: null };
 
 function predictOn() { return ui.settings.predict !== 'off'; }
 
@@ -548,6 +548,20 @@ function dragStart() {
   dragImg = document.createElement('canvas');
   dragImg.width = W; dragImg.height = H;
   dragImg.getContext('2d').putImageData(toRgba(ui.lastFrame), 0, 0);
+  // The pages a sideways swipe led to last time, so they can slide in beside this one.
+  dragPeek = { left: null, right: null };
+  const mine = dragImg;
+  for (const dir of ['left', 'right']) {
+    fetch(`/peek?t=${encodeURIComponent(TOKEN)}&dir=${dir}`, { cache: 'no-store' })
+      .then((r) => (r.ok ? r.arrayBuffer() : null))
+      .then((buf) => {
+        if (!buf || dragImg !== mine) return;
+        const c = document.createElement('canvas');
+        c.width = W; c.height = H;
+        c.getContext('2d').putImageData(toRgba(new Uint16Array(buf)), 0, 0);
+        dragPeek[dir] = c;
+      }).catch(() => {});
+  }
 }
 
 function dragMove(pts) {
@@ -561,13 +575,18 @@ function dragMove(pts) {
   g.beginPath(); g.rect(0, HEADER, W, H - HEADER); g.clip();
   g.fillStyle = '#000'; g.fillRect(0, HEADER, W, H - HEADER);
   if (dragAxis === 'y') g.drawImage(dragImg, 0, HEADER, W, H - HEADER, 0, HEADER + dy, W, H - HEADER);
-  else g.drawImage(dragImg, 0, HEADER, W, H - HEADER, dx, HEADER, W, H - HEADER);
+  else {
+    g.drawImage(dragImg, 0, HEADER, W, H - HEADER, dx, HEADER, W, H - HEADER);
+    // Swiping left brings in the page to the right, and the other way round.
+    const next = dx < 0 ? dragPeek.left : dragPeek.right;
+    if (next) g.drawImage(next, 0, HEADER, W, H - HEADER, dx < 0 ? W + dx : dx - W, HEADER, W, H - HEADER);
+  }
   g.restore();
 }
 
 function dragEnd(sent) {
   const moved = !!dragImg && !!dragAxis;
-  dragImg = null; dragAxis = null;
+  dragImg = null; dragAxis = null; dragPeek = { left: null, right: null };
   if (!moved) return;
   if (sent) startPred({ id: -Date.now(), kind: 'drag', label: 'drag' });
   else if (ui.lastFrame) drawFrame(ui.lastFrame);

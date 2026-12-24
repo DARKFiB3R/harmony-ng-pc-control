@@ -809,6 +809,13 @@ class Controller:
                 data["at"] = [int(action["x"]), int(action["y"])]
             self.bus.publish("predict", data)
 
+    def peek(self, direction):
+        """The picture a sideways swipe led to last time from the current page, or None."""
+        if direction not in ("left", "right") or not self.map:
+            return None
+        hit = self.map.predict(screen_map.page_key(self.state), f"swipe:{direction}", count=False)
+        return screen_map.with_fresh_status(hit[2], self.frame) if hit else None
+
     def end_prediction(self, label, cancelled=False):
         pred, self.pred = self.pred, None
         if not pred:
@@ -979,6 +986,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if frame is None:
                 return self._send(404, {"error": "no frame yet"})
             return self._send(200, frame, "application/octet-stream", {"X-Frame-Seq": str(self.ctl.frame_seq)})
+        if url.path == "/peek":
+            if not self._token_ok(query):
+                return self._send(403, {"error": "token"})
+            page = self.ctl.peek(query.get("dir", [""])[0])
+            if page is None:
+                return self._send(404, {"error": "not in the map"})
+            return self._send(200, page, "application/octet-stream")
         if url.path == "/predicted":
             if not self._token_ok(query):
                 return self._send(403, {"error": "token"})

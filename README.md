@@ -87,7 +87,8 @@ The real picture reaches the window a little after the remote has finished (the 
 - **It learns as you use it.** Each time the remote settles on a page, the picture is filed under that page's name, which comes from the remote's own state reply (view, settings page, menu, selection, scroll). Each tap, key or *Go to* jump is remembered as "on this page, this led to that page". Nothing extra is fetched from the remote for this.
 - **Next time, the page appears at once,** with the status bar (signal, battery, clock) copied from the latest real picture. The console line says *predicted* until the real picture replaces it.
 - **A page it hasn't seen** keeps the old screen, dimmed, with a ring where you tapped, until the real one arrives and joins the map.
-- **Drags** move the last picture with the mouse (below the title bar) and keep it there until the real picture confirms where the list stopped.
+- **Sideways swipes** (the home pages, settings pages) are learned like taps. While you drag sideways, the page the map expects slides in beside the current one; when you let go it shows in full until the real picture confirms it.
+- **Up and down drags** move the list with the mouse (below the title bar) and keep it there until the real picture confirms where it stopped. Lists stop in different places each time, so the map doesn't predict them.
 - **Keys that go to the Hub** (volume and the like) aren't predicted unless the map has seen them, so they don't dim the screen.
 - **When the UI changes,** the next real picture replaces the stored page and the latest move wins. The map is `screen-map.sqlite` next to the app (`screen-map-sim.sqlite` with `--sim`); delete it to start again.
 

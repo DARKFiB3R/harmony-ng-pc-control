@@ -326,7 +326,10 @@ class ScreenMapRules(unittest.TestCase):
                          sm.action_sig({"kind": "tap", "x": 30, "y": 47, "ms": 90}))      # same 16 px cell
         self.assertTrue(sm.action_sig({"kind": "tap", "x": 17, "y": 33, "ms": 900}).startswith("hold:"))
         self.assertEqual(sm.action_sig({"kind": "go", "dest": "display"}), "go:display:0")
-        self.assertIsNone(sm.action_sig({"kind": "path", "points": [[0, 0], [0, 50, 100]]}))
+        self.assertIsNone(sm.action_sig({"kind": "path", "points": [[0, 0], [0, 50, 100]]}))      # a scroll
+        self.assertEqual(sm.action_sig({"kind": "path", "points": [[200, 200], [120, 210, 40], [50, 205, 30]]}), "swipe:left")
+        self.assertEqual(sm.action_sig({"kind": "path", "points": [[40, 200], [190, 190, 60]]}), "swipe:right")
+        self.assertIsNone(sm.action_sig({"kind": "path", "points": [[40, 200], [90, 260, 60]]}))  # diagonal
         self.assertIsNone(sm.action_sig({"kind": "wake"}))
 
     def test_status_bar_comes_from_the_live_picture(self):
@@ -395,6 +398,19 @@ class Predictions(unittest.TestCase):
         ctl.start_prediction({"kind": "key", "code": 102, "ms": 80})
         self.assertFalse([k for k, _ in ctl.events if k == "predict"])
         self.assertEqual(ctl.learn_from, ("activities/list0", "key:102"))   # still learns while off
+
+    def test_swipes_are_learned_and_peeked(self):
+        ctl = self.controller()
+        swipe = {"kind": "path", "points": [[200, 200], [120, 200, 40], [50, 200, 30]], "fling": True}
+        self.assertIsNone(ctl.peek("left"))
+        ctl.start_prediction(swipe)
+        ctl.state = dict(ScreenMapRules.ST, view="numpad")
+        ctl.frame, ctl.frame_hash = b"\x22" * sm.FRAME_BYTES, "c"
+        ctl.page_settled()
+        ctl.state = dict(ScreenMapRules.ST, view="activities")
+        self.assertEqual(ctl.peek("left")[sm.W * 2 * 100], 0x22)       # below the status bar: the stored Numpad page
+        self.assertIsNone(ctl.peek("right"))
+        self.assertIsNone(ctl.peek("up"))
 
 
 class UsbLink(unittest.TestCase):

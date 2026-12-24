@@ -55,7 +55,7 @@ def page_label(st):
 def action_sig(action):
     """The part of an action that decides where it leads, or None when the map can't predict it.
 
-    Drags and flings aren't in the map: the window moves the picture with the mouse instead."""
+    Up and down drags aren't in the map: the window moves the picture with the mouse instead."""
     kind = action.get("kind")
     if kind == "key":
         return f"key:{int(action['code'])}"
@@ -65,6 +65,21 @@ def action_sig(action):
         return f"tap:{int(action['x']) // TAP_CELL}:{int(action['y']) // TAP_CELL}"
     if kind == "go":
         return f"go:{action['dest']}:{int(action.get('index', 0))}"
+    if kind == "path":
+        return swipe_sig(action.get("points") or [])
+    return None
+
+
+def swipe_sig(points):
+    """A sideways swipe (the home pages, settings pages) as "swipe:left" or "swipe:right", else None.
+
+    Up and down drags scroll lists by varying amounts, so the map leaves them to the drag preview."""
+    if len(points) < 2:
+        return None
+    dx = int(points[-1][0]) - int(points[0][0])
+    dy = int(points[-1][1]) - int(points[0][1])
+    if abs(dx) >= 40 and abs(dx) > 2 * abs(dy):
+        return "swipe:left" if dx < 0 else "swipe:right"
     return None
 
 
@@ -114,14 +129,14 @@ class ScreenMap:
                                 (src, sig, dst, time.time()))
             self.db.commit()
 
-    def predict(self, src, sig):
+    def predict(self, src, sig, count=True):
         """(page key, label, picture) the move led to last time, or None."""
         if not (src and sig):
             return None
         with self.lock:
             row = self.db.execute("SELECT p.key, p.label, p.frame FROM moves m JOIN pages p ON p.key = m.dst "
                                   "WHERE m.src=? AND m.sig=?", (src, sig)).fetchone()
-            if row:
+            if row and count:
                 self.db.execute("UPDATE pages SET uses=uses+1 WHERE key=?", (row[0],))
                 self.db.commit()
         if not row:
