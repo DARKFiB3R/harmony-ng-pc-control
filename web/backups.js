@@ -24,6 +24,12 @@ export function initBackups(opts) {
   };
   $('bk-root-save').onclick = () => api.post('/api/settings', { backup_root: $('bk-root-in').value })
     .then(() => api.log('info', 'backup folder saved')).catch((e) => api.log('warn', e.message));
+  $('bk-hub-app').onclick = () => {
+    const a = (lastBackups && lastBackups.hub.address) || $('bk-hub-addr').value.trim();
+    if (!a) { api.log('warn', 'save the Hub address first'); return; }
+    api.post('/api/backups/open-hub').catch((e) => api.log('warn', e.message));
+  };
+  $('bk-token-help').addEventListener('toggle', () => { $('bk-token-help').dataset.touched = '1'; }, { once: false });
   $('bk-hub-token-forget').onclick = () => api.post('/api/backups/token', { forget: true }).catch((e) => api.log('warn', e.message));
   for (const id of ['bk-hub-list', 'bk-950-list']) {
     $(id).addEventListener('click', (e) => {
@@ -99,6 +105,7 @@ export function backupsEvent(v) {
     : !hub.address || !hub.token_set ? `needs ${!hub.address ? 'the address' : ''}${!hub.address && !hub.token_set ? ' and ' : ''}${!hub.token_set ? 'an access token' : ''}`
     : hubLast ? `token set · last backup ${ago(hubLast.when)}` : 'token set · no backups yet';
   $('bk-hub-status').className = hub.error ? 'redc' : hub.busy ? 'ambc' : hubLast ? 'okc' : 'dimc';
+  $('bk-token-help').open = !hub.token_set && !$('bk-token-help').dataset.touched;
   $('bk-hub-token').placeholder = hub.token_set ? 'saved (encrypted) · paste a new one to replace it' : "pat_… (an admin token from the Hub's web app)";
   $('bk-hub-run').disabled = !!hub.busy;
   const hl = $('bk-hub-list');

@@ -616,6 +616,24 @@ function dragEnd(sent) {
   else if (ui.lastFrame) drawFrame(ui.lastFrame);
 }
 
+// The 950's USB interrupt rate, measured on the remote, and the apps on this PC that can cause a
+// high one: they make Windows poll the remote's USB adapter for statistics. The banner shows only
+// when the rate is really high, so a harmless build of an app (the patched TrafficMonitor) doesn't warn.
+const IRQ_HIGH = 300;
+function showLoad() {
+  const irq = ui.irq, apps = ui.loadApps || [];
+  const u = $('m-usb');
+  u.textContent = irq == null ? '' : `USB ${irq}/s`;
+  u.classList.toggle('hot', irq != null && irq > IRQ_HIGH);
+  const b = $('load-banner');
+  b.hidden = !(irq != null && irq > IRQ_HIGH);
+  if (b.hidden) return;
+  $('load-title').textContent = `The 950 is busy with USB: ${irq} interrupts a second (normal is under 100).`;
+  $('load-why').textContent = apps.length
+    ? `${apps.join(' and ')} ${apps.length > 1 ? 'are' : 'is'} open on this PC. While ${apps.length > 1 ? 'they run' : 'it runs'}, Windows asks the remote's USB adapter for its statistics hundreds of times a second, so the remote lags and these timings are slower. Close ${apps.includes('Task Manager') ? 'Task Manager' : apps[0]} while you use PC Control.`
+    : "Something on this PC is asking the remote's USB adapter for its statistics (a network monitor or Task Manager's Performance tab, for example), so the remote lags and these timings are slower.";
+}
+
 function setScreenOn(on) {
   ui.screenOn = on;
   const wrap = screenCanvas && screenCanvas.parentElement;
@@ -661,7 +679,7 @@ function addGesture(row) {
     tr.append(td);
   }
   tb.prepend(tr);
-  while (tb.childElementCount > 12) tb.lastChild.remove();
+  while (tb.childElementCount > 200) tb.lastChild.remove();
 }
 
 function showStatus(status, detail) {
@@ -732,6 +750,7 @@ function connectEvents() {
     }
     applySettings({ settings: s.settings, rf: s.rf, keep_awake: s.keep_awake, input_on: s.input_on });
     ui.mapCounts = s.map; showPredMark();
+    ui.loadApps = s.pc_load || []; ui.irq = s.irq_s; showLoad();
     showStatus(s.status, '');
     showHello(s.hello);
     if (s.state) showState(s.state);
@@ -748,6 +767,8 @@ function connectEvents() {
   es.addEventListener('map', (e) => { ui.mapCounts = JSON.parse(e.data); mapEvent(ui.mapCounts); });
   es.addEventListener('map_progress', (e) => mapProgress(JSON.parse(e.data)));
   es.addEventListener('backups', (e) => backupsEvent(JSON.parse(e.data)));
+  es.addEventListener('pc_load', (e) => { ui.loadApps = JSON.parse(e.data).apps; showLoad(); });
+  es.addEventListener('usb', (e) => { const d = JSON.parse(e.data); ui.irq = d.irq_s; ui.loadApps = d.apps; showLoad(); });
   es.addEventListener('log', (e) => { const l = JSON.parse(e.data); log(l.level, l.text, l.t); });
   es.addEventListener('settings', (e) => applySettings(JSON.parse(e.data)));
   es.addEventListener('link', (e) => {

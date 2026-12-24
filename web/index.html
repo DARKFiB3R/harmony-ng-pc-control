@@ -18,6 +18,7 @@
     </nav>
 
     <div class="tab-body" id="tab-remote">
+    <div class="remap" id="load-banner" hidden><b id="load-title"></b> <span id="load-why"></span></div>
     <div class="remap" id="remap-banner" hidden>
       <b>The remote's pages may have changed.</b> <span id="remap-why"></span>
       <div class="btns"><button class="btn primary" id="remap-now">Map the UI now</button><button class="btn" id="remap-later">Later</button>
@@ -25,7 +26,7 @@
     </div>
     <div class="meters">
       <div class="meter"><span>Link</span><b id="m-link">–</b><svg viewBox="0 0 100 22" preserveAspectRatio="none"><polyline id="s-link" fill="none" stroke="#7fd6ff" stroke-width="1.5"/></svg></div>
-      <div class="meter"><span>950 CPU</span><b id="m-cpu">–</b><svg viewBox="0 0 100 22" preserveAspectRatio="none"><polyline id="s-cpu" fill="none" stroke="#e23a3a" stroke-width="1.5"/></svg></div>
+      <div class="meter"><span>950 CPU <i class="usb" id="m-usb" title="The 950's USB interrupts a second (normal: under 100)"></i></span><b id="m-cpu">–</b><svg viewBox="0 0 100 22" preserveAspectRatio="none"><polyline id="s-cpu" fill="none" stroke="#e23a3a" stroke-width="1.5"/></svg></div>
       <div class="meter"><span>Screen</span><b id="m-screen">–</b><span id="m-screen-sub">&nbsp;</span></div>
       <div class="meter"><span>Last frame</span><b id="m-frame">–</b><span id="m-frame-sub">&nbsp;</span></div>
     </div>
@@ -66,11 +67,13 @@
     </div>
 
     <div class="panel">
-      <h3>Gestures <span>receipts from remote_ui</span></h3>
+      <h3>Gestures <span>receipts from remote_ui · newest first, last 200</span></h3>
+      <div class="scroll-table" id="gestures-box">
       <table>
         <thead><tr><th>#</th><th>what</th><th>where</th><th>ms</th><th>ack</th><th>view after</th><th>receipt</th></tr></thead>
         <tbody id="gestures"></tbody>
       </table>
+      </div>
     </div>
 
     <div class="panel grow">
@@ -115,6 +118,15 @@
           <span class="hint">keeps the newest 10 automatic backups</span></div>
         <div class="row2"><label for="bk-hub-name">Back up now</label><input id="bk-hub-name" class="txt" placeholder="name (optional)"><button class="btn primary" id="bk-hub-run">Back up now</button>
           <button class="btn" id="bk-hub-open">Open folder</button></div>
+        <details class="howto" id="bk-token-help"><summary>How to make an access token</summary>
+          <ol>
+            <li>Open the Hub's web app: <button class="link" id="bk-hub-app">open it</button> (the address above, then <code>/app/</code>), and sign in as an administrator.</li>
+            <li>Go to <b>Settings › Users and access</b>, then <b>Access tokens › Make an access token</b>.</li>
+            <li>Name it <i>PC Control</i> and choose the role <b>Administrator</b> (exporting the settings needs it).</li>
+            <li>Copy the token it shows (it starts with <code>pat_</code>; the Hub shows it only once) and paste it above, then <b>Save</b>.</li>
+          </ol>
+          <p class="hint">It's stored encrypted for your Windows user and never shown again. To stop PC Control using it, press Forget here, or revoke it in the Hub's web app.</p>
+        </details>
         <p class="hint">Passwords and keys are left out, as the Hub does by default. Named backups are never removed for you.</p>
         <table><thead><tr><th>when</th><th>kind</th><th>size</th><th>what changed</th><th></th></tr></thead><tbody id="bk-hub-list"></tbody></table>
         <p class="hint">Encrypted GitHub gist backups (Harmony-NG PR #1110) will show here once that's merged and on your Hub.</p>

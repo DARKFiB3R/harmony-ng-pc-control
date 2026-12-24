@@ -212,6 +212,9 @@ def do(args):
 cpu = [1000, 0, 500, 50000, 10]
 
 
+sim_irq = [1000, 0.0]
+
+
 def info():
     """What pcc_info prints on the real remote. PCC_SIM_UI and PCC_SIM_THEME let tests change it."""
     ui = os.environ.get("PCC_SIM_UI", "5182")
@@ -255,6 +258,11 @@ def main():
         st = load_state()
         if cmd == "pcc_hello":
             line("HELLO stride=480 pan=0,0 version=remote-ui-automation-v1 helper=simulated ui_pid=4242 lzop=yes " + info())
+            line("@@END")
+        elif cmd == "pcc_irq":
+            sim_irq[0] += int(float(os.environ.get("PCC_SIM_IRQ", "40")) * (now() - sim_irq[1])) if sim_irq[1] else 0
+            sim_irq[1] = now()
+            line(f"IRQ  58:  {sim_irq[0]}     cp_intc  musb-hdrc")
             line("@@END")
         elif cmd == "pcc_conf":
             line("CONF " + info())

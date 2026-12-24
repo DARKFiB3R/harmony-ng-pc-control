@@ -116,6 +116,7 @@ pcc_info() {
   for k in theme theme_auto theme_day theme_night night_start night_end; do echo -n " $k=$($B sed -n "s/^$k=//p" $C)"; done
 }
 pcc_conf() { echo "CONF $(pcc_info)"; echo "@@END"; }
+pcc_irq() { echo "IRQ $($B sed -n '/musb/{p;q}' /proc/interrupts)"; echo "@@END"; }
 pcc_chk() {
   st=$($UI state 2>&1); echo "S $st"; echo "C $($B head -n 1 /proc/stat)"
   case "$st" in *'"screen_on":true'*) ;; *) echo "@@END"; return ;; esac
@@ -369,6 +370,39 @@ class Bus:
                     self.subs.discard(q)
 
 
+# ------------------------------------------------------------------ apps on this PC that load the 950
+
+# Task Manager (and TrafficMonitor's stock build) make Windows read the USB network adapter's
+# statistics hundreds of times a second, and every read is a request to the 950 (measured 974
+# interrupts/s on the remote, against 27 without). The remote then lags, and so do these timings.
+LOAD_APPS = {"taskmgr.exe": "Task Manager", "trafficmonitor.exe": "TrafficMonitor"}
+
+
+def load_apps():
+    """The apps in LOAD_APPS that are running now, by their display names."""
+    try:
+        out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=10,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    names = {line.split('","')[0].strip('"').lower() for line in out.splitlines() if line}
+    return [label for exe, label in LOAD_APPS.items() if exe in names]
+
+
+def watch_load(bus, stop, every=15):
+    last = None
+    while not stop.is_set():
+        apps = load_apps()
+        if apps != last:
+            bus.publish("pc_load", {"apps": apps})
+            last = apps
+        watch_load.last = apps
+        stop.wait(every)
+
+
+watch_load.last = []
+
+
 # ------------------------------------------------------------------ backups
 
 class BackupRunner:
@@ -534,6 +568,8 @@ class Controller:
         self.remote_info = {}   # ui_md5, conf_md5 and the theme settings, from the remote
         self.theme = ""         # the theme the remote shows now: the screen map keeps one set of pages per theme
         self.conf_at = 0.0
+        self.irq_prev = None    # (USB interrupt count, time) on the 950, for the interrupt rate
+        self.irq_s = None
         self.hub_digest = None  # the Hub's settings as of the last Hub backup (a hash)
         self.settled_evt = threading.Event()
         self.map_running = False
@@ -561,7 +597,7 @@ class Controller:
                 "keep_awake": self.keep_awake, "input_on": self.input_on, "state": self.state,
                 "frame": dict(self.frame_meta, seq=self.frame_seq) if self.frame else None,
                 "map": {k: v for k, v in self.map_status().items() if k != "pages_list"} if self.map else None,
-                "destinations": list(DESTINATIONS), "keys": KEYS, "possibly_local": sorted(POSSIBLY_LOCAL)}
+                "pc_load": watch_load.last, "irq_s": self.irq_s, "destinations": list(DESTINATIONS), "keys": KEYS, "possibly_local": sorted(POSSIBLY_LOCAL)}
 
     def save_settings(self):
         try:
@@ -577,6 +613,12 @@ class Controller:
         while not self.stop.is_set():
             if self.connected:
                 self.stop.wait(1.0)
+                if (self.status == "online" and not self.in_gesture.is_set() and not self.moving and self.scr and
+                        (self.irq_prev is None or time.monotonic() - self.irq_prev[1] >= 10)):
+                    try:
+                        self.check_irq()
+                    except (ChannelError, OSError, ValueError) as exc:
+                        self.log("warn", f"couldn't read the remote's USB interrupts: {exc}")
                 if (self.status == "online" and time.monotonic() - self.conf_at > 300 and not self.in_gesture.is_set()
                         and not self.moving and self.scr):
                     try:
@@ -984,6 +1026,23 @@ class Controller:
         for line in lines:
             if line.startswith("CONF "):
                 self.update_remote_info(dict(w.partition("=")[::2] for w in line[5:].split()))
+
+    def check_irq(self):
+        """The 950's USB interrupts a second (musb-hdrc in /proc/interrupts), from two readings ~10 s apart.
+
+        Normal is under 100 a second with this window open; an app on this PC that polls the
+        adapter's statistics (Task Manager, stock TrafficMonitor) pushes it towards 1,000."""
+        with self.scr.lock:
+            self.scr.send("pcc_irq")
+            lines, _ = self.scr.lines_until("@@END", time.monotonic() + 10)
+        now = time.monotonic()
+        for line in lines:
+            if line.startswith("IRQ ") and ":" in line:
+                count = int(line[4:].split(":", 1)[1].split()[0])
+                if self.irq_prev and now > self.irq_prev[1] and count >= self.irq_prev[0]:
+                    self.irq_s = round((count - self.irq_prev[0]) / (now - self.irq_prev[1]))
+                    self.bus.publish("usb", {"irq_s": self.irq_s, "apps": watch_load.last})
+                self.irq_prev = (count, now)
 
     def map_status(self):
         """What the window needs about the screen map: counts, pages for this theme, and why it may be out of date."""
@@ -1398,6 +1457,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if op == "open":
                     os.startfile(str(b.store.folder(source)))
                     return self._send(200, {"ok": True})
+                if op == "open-hub":
+                    address = ctl.settings.get("hub_address") or ""
+                    if not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:\d{1,5})?", address):
+                        raise ValueError("save the Hub address first")
+                    os.startfile(address + "/app/")    # in your normal browser
+                    return self._send(200, {"ok": True})
                 if op == "token":
                     if body.get("forget"):
                         b.forget_token()
@@ -1666,6 +1731,8 @@ def main(argv=None):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     threading.Thread(target=ctl.run, daemon=True).start()
     threading.Thread(target=ctl.keep_awake_loop, daemon=True).start()
+    if not args.sim:
+        threading.Thread(target=watch_load, args=(bus, ctl.stop), daemon=True).start()
     if not args.no_github:
         Handler.gh = github_watch.Watcher(bus.publish, lambda: ctl.settings.get("github", "1m"), ctl.log)
         threading.Thread(target=Handler.gh.run, daemon=True).start()

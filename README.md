@@ -42,11 +42,12 @@ py -3.13 pc_control.py --sim
 ## What the console shows
 
 - **Link:** time for a state request there and back.
-- **950 CPU:** the remote's CPU load, including what this app costs it.
+- **950 CPU:** the remote's CPU load, including what this app costs it, and **USB n/s**: the remote's USB interrupts a second (`musb-hdrc` in `/proc/interrupts`, read every 10 s). Under 100 is normal with this window open.
+- **USB warning:** above 300 interrupts a second a banner says the remote is busy with USB. If Task Manager or TrafficMonitor is open on this PC it names it: while such an app runs, Windows asks the remote's USB adapter for its statistics hundreds of times a second, which slows the remote. The warning goes by the measured rate, so a build that doesn't poll (the patched TrafficMonitor) doesn't trigger it.
 - **Screen:** live or off, and whether it's settled or moving.
 - **Last frame:** compressed size, fetch time, age, and whether its hash matched.
 - **Screen line** (under the meters): *live* when the remote's screen shows the real picture; *predicted* (amber) while it shows a page from the screen map; *waiting* (grey) after a tap on something the map hasn't seen yet; then how long the real picture took, and whether it matched the prediction. It also counts the pages and moves in the map.
-- **Gestures:** the receipt `remote_ui` returned for each action: status, frames, the view afterwards and mismatches.
+- **Gestures:** newest first, the last 200, scrollable: the receipt `remote_ui` returned for each action: status, frames, the view afterwards and mismatches.
 - **Log:** this app's log. *Show remote_ui log* adds the last 40 lines of the remote's own log.
 
 **Settings** (saved in `settings.json`, except RF keys):
@@ -112,7 +113,7 @@ A new `remote_ui` makes every page suspect; a change to the Hub's settings only 
 
 The **Backups** tab saves the Hub's settings and the 950's files to a folder on this PC (`hub\` and `950\` inside it), without passwords. The folder is `Documents\Harmony-NG backups` unless you set another under *Folder*. A compact panel on the Remote tab shows the last backup of each and has *Back up now*.
 
-- **Hub:** the settings bundle the Hub exports (`GET /export/bundle`: devices, activities, settings, mappings, keys), with passwords and keys left out as the Hub does by default. It needs the Hub's address and an **admin access token** (`pat_…`), which you create in the Hub's web app. The token is stored in `hub-token.bin`, encrypted for your Windows user (Windows data protection), and never shown again or sent to the window.
+- **Hub:** the settings bundle the Hub exports (`GET /export/bundle`: devices, activities, settings, mappings, keys), with passwords and keys left out as the Hub does by default. It needs the Hub's address and an **admin access token** (`pat_…`). *How to make an access token* in the Backups tab walks through it: the Hub's web app › Settings › Users and access › Access tokens › Make an access token, role Administrator. The token is stored in `hub-token.bin`, encrypted for your Windows user (Windows data protection), and never shown again or sent to the window.
   - *Daily, if changed* (the default) or *Weekly, if changed*: an automatic backup is saved only when the Hub's settings differ from the last backup (the export's own time stamp is ignored). The list says which sections changed.
   - The newest **10** automatic backups are kept. Backups you make with *Back up now* (optionally named) are never removed for you.
 - **950:** a `.tar.gz` of the remote's `/data`, read over SSH with the remote's own `tar`. Nothing is written to the remote. Sizes measured on 24 Dec 2026:
