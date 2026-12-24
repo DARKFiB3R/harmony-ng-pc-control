@@ -578,5 +578,20 @@ class UsbRate(unittest.TestCase):
         self.assertTrue(ctl.events[-1][1]["high"])
 
 
+class SharedMoves(unittest.TestCase):
+    def test_a_move_on_one_device_page_predicts_for_all(self):
+        import os, tempfile
+        m = sm.ScreenMap(os.path.join(tempfile.mkdtemp(), "m.sqlite"))
+        m.learn_page("t|devices/list0", "Devices", bytes(sm.FRAME_BYTES))
+        m.learn_page("t|devices/dev2/list0", "Devices", bytes(sm.FRAME_BYTES))
+        m.learn_move("t|devices/dev2/list0", "swipe:right", "t|devices/list0")
+        self.assertEqual(m.predict("t|devices/dev7/list0", "swipe:right")[0], "t|devices/list0")
+        self.assertIsNone(m.predict("t|devices/dev7/list40", "swipe:right"))      # a different page shape
+        m.learn_move("t|devices/list0", "tap:1:5", "t|devices/dev2/list0")          # leads to a device: not shared
+        m.learn_move("t|devices/dev2/list0", "tap:5:5", "t|devices/dev2/list0")
+        self.assertIsNone(m.predict("t|devices/dev7/list0", "tap:5:5"))
+        self.assertEqual(sm.page_shape("t|activity_commands/act3/list0"), "t|activity_commands/act*/list0")
+
+
 if __name__ == "__main__":
     unittest.main()

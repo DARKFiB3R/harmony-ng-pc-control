@@ -9,6 +9,7 @@ show the page straight away and swap in the real picture when it arrives.
 Nothing here talks to the remote; pc_control.py feeds it pages and moves.
 """
 
+import re
 import sqlite3
 import threading
 import time
@@ -21,6 +22,14 @@ STATUS_ROWS = 30           # the status bar: rows refreshed from the latest real
 STATUS_COLS = ((24, 72), (160, 240))   # signal on the left; battery, clock and USB on the right
 # Pages that show the Hub's activities or devices: a change to the Hub's settings can change them.
 HUB_VIEWS = {"activities", "activity_commands", "devices", "favorites"}
+
+
+_ITEM = re.compile(r"/(dev|act)(-?\d+)")
+
+
+def page_shape(key):
+    """A page name without which device or activity it shows: "t|devices/dev3/list0" -> "t|devices/dev*/list0"."""
+    return _ITEM.sub(lambda m: f"/{m.group(1)}*", key)
 
 
 def view_of(key):
@@ -174,6 +183,16 @@ class ScreenMap:
                 ctx = src.split("|", 1)[0] + "|" if "|" in src else ""
                 row = self.db.execute("SELECT p.key, p.label, p.frame FROM moves m JOIN pages p ON p.key = m.dst "
                                       "WHERE m.sig=? AND m.src LIKE ? ORDER BY m.seen DESC", (sig, ctx + "%")).fetchone()
+            if not row and _ITEM.search(src):
+                # The same move on another device's (or activity's) page, e.g. swiping back from any
+                # device to the device list. Only when it led somewhere that isn't about that device.
+                shape = page_shape(src)
+                for cand in self.db.execute(
+                        "SELECT m.src, p.key, p.label, p.frame FROM moves m JOIN pages p ON p.key = m.dst "
+                        "WHERE m.sig=? AND m.src LIKE ? ORDER BY m.seen DESC LIMIT 50", (sig, shape.split("*")[0] + "%")):
+                    if page_shape(cand[0]) == shape and not _ITEM.search(cand[1]):
+                        row = cand[1:]
+                        break
             if row and count:
                 self.db.execute("UPDATE pages SET uses=uses+1 WHERE key=?", (row[0],))
                 self.db.commit()

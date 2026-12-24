@@ -1145,7 +1145,7 @@ class Controller:
                 if route:
                     steps.append(("go", route[0], int(route[1]) if len(route) > 1 and route[1].isdigit() else 0))
         else:
-            steps = ([("go", d, 0) for d in MAP_STEPS] + [("devices", None, 0)] + [("go", "activities", 0)] +
+            steps = ([("go", d, 0) for d in MAP_STEPS] + [("devices", None, 0), ("swipe", "right", 0)] + [("go", "activities", 0)] +
                      [("swipe", "left", 0)] * 4 + [("swipe", "right", 0)] * 4)
         n, t0, done = len(steps), time.monotonic(), 0
         self.log("info", f"mapping {n} page{'s' if n != 1 else ''}" if keys else
