@@ -2,6 +2,9 @@
 
 This is a desktop app running in Edge for the Harmony Elite 950, allowing you to easily see the remote's exact screen on your PC and drive it with your mouse and keyboard over the USB cable.
 
+<img width="1136" height="1368" alt="950 PC Control" src="https://github.com/user-attachments/assets/046f3673-ec55-4605-949d-d4e8cd75462c" />
+
+
 The window is your Harmony-NX remote (Gloss or Flat body, Shaded or Flat buttons), with the 950's live screen in its LCD at real size (240×320), and a debug console beside it. The console has two tabs: **Remote** (the controls below) and **GitHub** (harmony-ng PRs, CI, reviews and releases, with alerts; see [The GitHub tab](#the-github-tab)).
 
 ## What you need
