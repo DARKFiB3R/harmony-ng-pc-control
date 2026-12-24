@@ -537,6 +537,7 @@ class Controller:
         self.hub_digest = None  # the Hub's settings as of the last Hub backup (a hash)
         self.settled_evt = threading.Event()
         self.map_running = False
+        self.map_skipped = 0
         self.map_stop = threading.Event()
         self.remap_later = None  # the reasons the user put off with Later
         self.on_remote_change = None   # called when remote_ui or its settings file changed (for 950 backups)
@@ -1031,6 +1032,7 @@ class Controller:
         """Visit screens so the map has each page. Only Go-to jumps and sideways swipes on the home pages."""
         self.map_running = True
         self.map_stop.clear()
+        self.map_skipped = 0
         steps = []
         if keys:
             for key in keys:
@@ -1063,7 +1065,8 @@ class Controller:
             self.map_running = False
             stopped = self.map_stop.is_set()
             self.bus.publish("map_progress", {"running": False, "i": done, "n": n, "stopped": stopped})
-            self.log("info", f"mapping {'stopped' if stopped else 'done'}: {done} of {n} steps in {time.monotonic() - t0:.0f} s")
+            skipped = f"; {self.map_skipped} skipped (not available now, e.g. pages that need a running activity)" if self.map_skipped else ""
+            self.log("info", f"mapping {'stopped' if stopped else 'done'}: {done} of {n} steps in {time.monotonic() - t0:.0f} s{skipped}")
             self.remap_later = None
             self.publish_map()
     def start_prediction(self, action):
@@ -1082,7 +1085,8 @@ class Controller:
             return   # Map the UI: learn, but don't flash guesses
         if self.settings.get("predict") == "off" or not sig:
             return
-        hit = self.map.predict(src, sig) if self.map else None
+        # A jump lands on the same page from anywhere, even from a dark screen.
+        hit = self.map.predict(src or (f"{self.theme or 'theme'}|*" if sig.startswith("go:") else None), sig) if self.map else None
         local = action["kind"] != "key" or action.get("code") in (364, 102)
         if not hit and not local:
             return   # an RF key that the map hasn't seen: it usually leaves the screen as it is
@@ -1217,6 +1221,9 @@ class Controller:
                "expected_frames": r.get("expected_frames"), "mismatch": r.get("mismatch"),
                "reply": reply}
         self.bus.publish("receipt", row)
+        if action.get("quiet_map"):
+            self.map_skipped += status not in ("verified", "jumped", "state", "woke")
+            return   # Map the UI reports its steps on its own progress line
         level = "info" if status in ("verified", "jumped", "state", "woke") else "warn"
         took = f" ({row['ack_ms']} ms)" if ms is not None else ""
         self.log(level, f"#{row['n']} {what} {where}: {status}{' - ' + detail if detail else ''}{took}")

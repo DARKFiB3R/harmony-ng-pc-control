@@ -112,6 +112,9 @@ class ScreenMap:
             CREATE TABLE IF NOT EXISTS moves (src TEXT, sig TEXT, dst TEXT, seen REAL, times INTEGER DEFAULT 1,
                                               PRIMARY KEY (src, sig));
         """)
+        # Pages stored before page names carried the theme can't be matched to one: drop them.
+        self.db.execute("DELETE FROM pages WHERE key NOT LIKE '%|%'")
+        self.db.execute("DELETE FROM moves WHERE src NOT LIKE '%|%' OR dst NOT LIKE '%|%'")
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(pages)")}
         for col in ("ui TEXT", "hub TEXT"):           # which remote_ui and Hub settings a page was stored under
             if col.split()[0] not in cols:
