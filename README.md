@@ -2,7 +2,7 @@
 
 This is a desktop app for a Harmony Elite 950 running [Harmony-NG](https://github.com/Harmony-NG/harmony-ng), the open firmware for Logitech Harmony Hubs and remotes, allowing you (or an AI agent) to see the remote's exact screen on your PC and drive it with your mouse and keyboard, or from the command line, over the remote's USB Ethernet connection. It runs in its own Edge window and talks to Harmony-NG's input automation service on the remote.
 
-<img width="1141" height="1374" alt="950 PC Control" src="https://github.com/user-attachments/assets/e7eb3d05-78ed-4520-99a0-8999b2423702" />
+<img alt="950 PC Control" src="https://github.com/user-attachments/assets/e7eb3d05-78ed-4520-99a0-8999b2423702" />
 
 
 The window displays your remote hardware using [Harmony-NX](https://github.com/DARKFiB3R/harmony-nx) (Gloss or Flat body, Shaded or Flat buttons), with the 950's live screen in its LCD at real size (240×320), and a debug console beside it. The console has three tabs: **Remote** (the controls below), **GitHub** (harmony-ng PRs, CI, reviews and releases, with alerts; see [The GitHub tab](#the-github-tab)) and **Backups** (the Hub's settings and the 950's files, saved on this PC; see [Backups](#backups)).
