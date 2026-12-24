@@ -3,3 +3,4 @@ shots/
 __pycache__/
 github.sqlite*
 .edge-harmony-ng/
+screen-map*.sqlite*

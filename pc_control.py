@@ -39,6 +39,7 @@ import webbrowser
 import zlib
 
 import github_watch
+import screen_map
 import lzo1x
 
 HERE = Path(__file__).resolve().parent
@@ -82,7 +83,8 @@ HELPER_VERSION = "remote-ui-automation-v1"
 
 MOVING_FRAME_INTERVAL = {"settled": None, "2fps": 0.5, "5fps": 0.2}
 IDLE_INTERVAL = {"2s": 2.0, "10s": 10.0, "off": None}
-DEFAULT_SETTINGS = {"body": "gloss", "buttons": "shaded", "moving": "2fps", "idle": "2s", "github": "1m"}
+PREDICT = ("off", "line", "glow")   # predicted screen: off, console line only, line plus glow round the screen
+DEFAULT_SETTINGS = {"body": "gloss", "buttons": "shaded", "moving": "2fps", "idle": "2s", "github": "1m", "predict": "line"}
 
 # Shell functions defined once per SSH session (BusyBox ash on the 950).
 # Every reply ends with a sentinel line, so the bridge always knows where a
@@ -354,8 +356,9 @@ class Bus:
 # ------------------------------------------------------------------ the controller
 
 class Controller:
-    def __init__(self, argv_factory, bus):
+    def __init__(self, argv_factory, bus, screens=None):
         self.argv_factory = argv_factory
+        self.map = screens       # screen_map.ScreenMap, or None
         self.bus = bus
         self.settings = dict(DEFAULT_SETTINGS)
         try:
@@ -389,6 +392,10 @@ class Controller:
         self.busy_streak = 0
         self.ran_on_remote = False
         self.lag_probe = None   # (gesture no., sent, receipt) until the first picture after it
+        self.pred = None        # the predicted screen being shown: {id, key, label, frame, t}
+        self.pred_id = 0
+        self.learn_from = None  # (page key, action) waiting for the page it leads to
+        self.learned = None     # (page key, frame hash) last filed, so an unchanged page isn't rewritten
 
     # ---------------- logging and publishing
     def log(self, level, text):
@@ -407,6 +414,7 @@ class Controller:
         return {"status": self.status, "hello": self.hello, "settings": self.settings, "rf": self.rf,
                 "keep_awake": self.keep_awake, "input_on": self.input_on, "state": self.state,
                 "frame": dict(self.frame_meta, seq=self.frame_seq) if self.frame else None,
+                "map": self.map.counts() if self.map else None,
                 "destinations": list(DESTINATIONS), "keys": KEYS, "possibly_local": sorted(POSSIBLY_LOCAL)}
 
     def save_settings(self):
@@ -634,10 +642,13 @@ class Controller:
         if self.state and not self.state.get("screen_on"):
             self.bus.publish("screen", {"on": False})
             self.report_lag("(screen off) checked")
+            self.learn_from = None
+            self.end_prediction("screen off")
             return
         if frame is None:
             if unchanged and not self.moving:
                 self.report_lag("unchanged, confirmed")
+                self.page_settled()
             return
         want, pan, page, t1, t2 = frame
         if len(page) != stride * H:
@@ -654,6 +665,7 @@ class Controller:
         self.bus.publish("frame", self.frame_meta)
         if verified and not self.moving:
             self.report_lag(f"shown (fetch {self.frame_meta['fetch_ms']} ms, {nbytes // 1024} KB)")
+            self.page_settled()
         if not verified:
             # The screen changed while it was read: look again shortly.
             threading.Timer(0.2, self.poke.set).start()
@@ -727,8 +739,65 @@ class Controller:
         finally:
             if self.ran_on_remote and not action.get("quiet"):
                 self.lag_probe = (self.gesture_no, sent, time.monotonic())
+            elif self.pred:
+                self.end_prediction(None, cancelled=True)
             self.in_gesture.clear()
             self.poke.set()
+
+    # ---------------- the screen map and predicted screens
+    def start_prediction(self, action):
+        """Show what this action led to last time, or that the window is waiting, before it runs."""
+        self.learn_from = None
+        if action.get("quiet") or action["kind"] == "wake":
+            return
+        sig = screen_map.action_sig(action)
+        fresh = (self.state if self.state and not self.moving and time.monotonic() - self.state_at < 3 else None)
+        if fresh is None and sig:
+            fresh = self.fresh_state()   # one short question (about 15 ms) so the move can be learned
+        src = screen_map.page_key(fresh)
+        if sig and src:
+            self.learn_from = (src, sig)
+        if self.settings.get("predict") == "off" or not sig:
+            return
+        hit = self.map.predict(src, sig) if self.map else None
+        local = action["kind"] != "key" or action.get("code") in (364, 102)
+        if not hit and not local:
+            return   # an RF key that the map hasn't seen: it usually leaves the screen as it is
+        self.pred_id += 1
+        if hit:
+            key, label, page = hit
+            self.pred = {"id": self.pred_id, "key": key, "label": label, "t": time.monotonic(),
+                         "frame": screen_map.with_fresh_status(page, self.frame)}
+            self.bus.publish("predict", {"id": self.pred_id, "kind": "map", "label": label})
+        else:
+            self.pred = {"id": self.pred_id, "key": None, "label": None, "t": time.monotonic(), "frame": None}
+            data = {"id": self.pred_id, "kind": "wait", "label": "not mapped yet"}
+            if action["kind"] == "tap":
+                data["at"] = [int(action["x"]), int(action["y"])]
+            self.bus.publish("predict", data)
+
+    def end_prediction(self, label, cancelled=False):
+        pred, self.pred = self.pred, None
+        if not pred:
+            return
+        key = screen_map.page_key(self.state)
+        self.bus.publish("predict_end", {
+            "id": pred["id"], "ms": round(1000 * (time.monotonic() - pred["t"])), "label": label,
+            "cancelled": cancelled, "matched": (pred["key"] == key) if pred["key"] and not cancelled else None})
+
+    def page_settled(self):
+        """The remote is resting on a page with an exact picture: file it, the move that led here, end any prediction."""
+        st = self.state
+        key = screen_map.page_key(st)
+        label = screen_map.page_label(st) if st else None
+        if self.map and key and self.frame and self.learned != (key, self.frame_hash):
+            self.map.learn_page(key, label, self.frame)
+            self.learned = (key, self.frame_hash)
+            self.bus.publish("map", self.map.counts())
+        if self.map and self.learn_from and key:
+            self.map.learn_move(*self.learn_from, key)
+        self.learn_from = None
+        self.end_prediction(label)
 
     def report_lag(self, how):
         """Log once per gesture: when the remote answered, and when the window showed the result."""
@@ -760,6 +829,7 @@ class Controller:
                 self.receipt(action, "woke", f"{why}: woke it instead of touching. Click again.", self.first_json(lines), ms)
                 self.poke.set()
                 return
+        self.start_prediction(action)
         timeout = 25 + MAX_MS / 1000
         if action["kind"] == "wake":
             lines, rc, ms = self.ui_call("pcc_run 'sleep 0'", timeout)
@@ -876,6 +946,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if frame is None:
                 return self._send(404, {"error": "no frame yet"})
             return self._send(200, frame, "application/octet-stream", {"X-Frame-Seq": str(self.ctl.frame_seq)})
+        if url.path == "/predicted":
+            if not self._token_ok(query):
+                return self._send(403, {"error": "token"})
+            pred = self.ctl.pred
+            if not pred or not pred.get("frame") or str(pred["id"]) != query.get("id", [""])[0]:
+                return self._send(404, {"error": "no such prediction"})
+            return self._send(200, pred["frame"], "application/octet-stream")
         if url.path == "/api/snapshot":
             if not self._token_ok(query):
                 return self._send(403, {"error": "token"})
@@ -952,7 +1029,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     elif k in DEFAULT_SETTINGS and isinstance(v, str):
                         allowed = {"body": ("gloss", "flat"), "buttons": ("shaded", "flat"),
                                    "moving": tuple(MOVING_FRAME_INTERVAL), "idle": tuple(IDLE_INTERVAL),
-                                   "github": tuple(github_watch.INTERVALS)}[k]
+                                   "github": tuple(github_watch.INTERVALS), "predict": PREDICT}[k]
                         if v not in allowed:
                             raise ValueError(f"{k} must be one of {allowed}")
                         ctl.settings[k] = v
@@ -1127,7 +1204,8 @@ def main(argv=None):
         def argv_factory():
             return list(SSH)
     bus = Bus()
-    ctl = Controller(argv_factory, bus)
+    screens = screen_map.ScreenMap(HERE / ("screen-map-sim.sqlite" if args.sim else "screen-map.sqlite"))
+    ctl = Controller(argv_factory, bus, screens)
     Handler.ctl = ctl
     Handler.token = secrets.token_urlsafe(24)
     server = None

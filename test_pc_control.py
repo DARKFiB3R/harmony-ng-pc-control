@@ -9,6 +9,7 @@ import zlib
 import github_watch as gw
 import lzo1x
 import pc_control as pc
+import screen_map as sm
 
 
 class Lzo(unittest.TestCase):
@@ -303,6 +304,97 @@ class BusyState(unittest.TestCase):
         self.assertTrue(ctl.connected)
         self.assertFalse(inp.closed)
         self.assertGreaterEqual(ctl.busy_streak, 1)
+
+
+class ScreenMapRules(unittest.TestCase):
+    ST = {"screen_on": True, "settled": True, "busy": False, "view": "devices", "settings_page": "categories",
+          "menu": False, "selected_activity": 2, "selected_device": -1, "list_offset": 0, "home_offset": 0}
+
+    def test_page_key_names_settled_pages_only(self):
+        self.assertEqual(sm.page_key(self.ST), "devices/list0")
+        self.assertIsNone(sm.page_key(dict(self.ST, settled=False)))
+        self.assertIsNone(sm.page_key(dict(self.ST, screen_on=False)))
+        self.assertIsNone(sm.page_key(dict(self.ST, busy=True)))
+        self.assertEqual(sm.page_key(dict(self.ST, view="settings", settings_page="display")), "settings/display/list0")
+        self.assertEqual(sm.page_key(dict(self.ST, view="activity_commands")), "activity_commands/act2/list0")
+        self.assertEqual(sm.page_key(dict(self.ST, list_offset=120)), "devices/list120")
+        self.assertEqual(sm.page_label(dict(self.ST, view="settings", settings_page="theme_picker")), "Settings › theme picker")
+
+    def test_action_sig(self):
+        self.assertEqual(sm.action_sig({"kind": "key", "code": 102, "ms": 80}), "key:102")
+        self.assertEqual(sm.action_sig({"kind": "tap", "x": 17, "y": 33, "ms": 60}),
+                         sm.action_sig({"kind": "tap", "x": 30, "y": 47, "ms": 90}))      # same 16 px cell
+        self.assertTrue(sm.action_sig({"kind": "tap", "x": 17, "y": 33, "ms": 900}).startswith("hold:"))
+        self.assertEqual(sm.action_sig({"kind": "go", "dest": "display"}), "go:display:0")
+        self.assertIsNone(sm.action_sig({"kind": "path", "points": [[0, 0], [0, 50, 100]]}))
+        self.assertIsNone(sm.action_sig({"kind": "wake"}))
+
+    def test_status_bar_comes_from_the_live_picture(self):
+        page, live = bytes(sm.FRAME_BYTES), b"\xff" * sm.FRAME_BYTES
+        out = sm.with_fresh_status(page, live)
+        px = lambda x, y: out[2 * (y * sm.W + x)]
+        self.assertEqual(px(200, 5), 0xFF)      # clock corner refreshed
+        self.assertEqual(px(40, 5), 0xFF)       # signal refreshed
+        self.assertEqual(px(120, 5), 0)         # the page title stays the stored page's
+        self.assertEqual(px(200, 100), 0)       # below the status bar stays the stored page's
+        self.assertEqual(sm.with_fresh_status(page, None), page)
+
+    def test_learn_and_predict(self):
+        import os, tempfile
+        m = sm.ScreenMap(os.path.join(tempfile.mkdtemp(), "map.sqlite"))
+        frame = bytes(range(256)) * (sm.FRAME_BYTES // 256)
+        self.assertIsNone(m.predict("activities/list0", "key:102"))
+        m.learn_page("devices/list0", "Devices", frame)
+        m.learn_move("activities/list0", "key:102", "devices/list0")
+        key, label, got = m.predict("activities/list0", "key:102")
+        self.assertEqual((key, label, got), ("devices/list0", "Devices", frame))
+        m.learn_page("settings/display/list0", "Settings › display", frame)
+        m.learn_move("activities/list0", "key:102", "settings/display/list0")   # the UI changed: latest wins
+        self.assertEqual(m.predict("activities/list0", "key:102")[0], "settings/display/list0")
+        self.assertEqual(m.counts(), {"pages": 2, "moves": 1})
+        m.close()
+
+
+class Predictions(unittest.TestCase):
+    """The bridge shows what a move led to last time, and files what it really led to."""
+
+    def controller(self):
+        import os, tempfile
+        ctl = pc.Controller(lambda: ["true"], pc.Bus(), sm.ScreenMap(os.path.join(tempfile.mkdtemp(), "m.sqlite")))
+        ctl.events = []
+        ctl.bus.publish = lambda kind, data: ctl.events.append((kind, data))
+        ctl.state, ctl.state_at = dict(ScreenMapRules.ST, view="activities"), pc.time.monotonic()
+        ctl.frame, ctl.frame_hash = bytes(sm.FRAME_BYTES), "a"
+        return ctl
+
+    def test_unmapped_move_waits_then_is_learned(self):
+        ctl = self.controller()
+        ctl.start_prediction({"kind": "key", "code": 102, "ms": 80})
+        self.assertEqual(ctl.events[-1][0], "predict")
+        self.assertEqual(ctl.events[-1][1]["kind"], "wait")
+        ctl.state = dict(ScreenMapRules.ST)                 # the remote settled on Devices
+        ctl.frame, ctl.frame_hash = b"\x11" * sm.FRAME_BYTES, "b"
+        ctl.page_settled()
+        end = [d for k, d in ctl.events if k == "predict_end"][-1]
+        self.assertEqual(end["label"], "Devices")
+        self.assertIsNone(end["matched"])
+        # Next time from Activities, Devices comes from the map.
+        ctl.state = dict(ScreenMapRules.ST, view="activities")
+        ctl.start_prediction({"kind": "key", "code": 102, "ms": 80})
+        self.assertEqual(ctl.events[-1][1]["kind"], "map")
+        self.assertEqual(ctl.pred["key"], "devices/list0")
+        ctl.state = dict(ScreenMapRules.ST)
+        ctl.page_settled()
+        self.assertTrue([d for k, d in ctl.events if k == "predict_end"][-1]["matched"])
+
+    def test_rf_keys_dont_dim_the_screen_and_off_means_off(self):
+        ctl = self.controller()
+        ctl.start_prediction({"kind": "key", "code": 115, "ms": 80})      # Volume +, not mapped
+        self.assertFalse([k for k, _ in ctl.events if k == "predict"])
+        ctl.settings["predict"] = "off"
+        ctl.start_prediction({"kind": "key", "code": 102, "ms": 80})
+        self.assertFalse([k for k, _ in ctl.events if k == "predict"])
+        self.assertEqual(ctl.learn_from, ("activities/list0", "key:102"))   # still learns while off
 
 
 if __name__ == "__main__":

@@ -118,3 +118,11 @@ details.sec > summary b { color: #e6e8ee; margin-left: auto; }
 .para b { color: #e6e8ee; }
 .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .count[hidden] { display: none; }
+
+/* the predicted-screen line under the meters */
+.predline { font: 12px Consolas, monospace; background: #15171c; border: 1px solid var(--line, #363b47); border-radius: 6px;
+            padding: 5px 9px; margin: 0 0 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.predline .k { color: #9096a3; }
+.predline .dot { color: #3cc27a; }
+.predline.map .dot { color: #f0a020; } .predline.map #pred-text { color: #f0a020; }
+.predline.wait .dot, .predline.wait #pred-text { color: #cfd3db; }

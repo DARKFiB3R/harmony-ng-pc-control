@@ -23,6 +23,7 @@
       <div class="meter"><span>Screen</span><b id="m-screen">–</b><span id="m-screen-sub">&nbsp;</span></div>
       <div class="meter"><span>Last frame</span><b id="m-frame">–</b><span id="m-frame-sub">&nbsp;</span></div>
     </div>
+    <div class="predline" id="pred-line"><span class="k">Screen</span> <span class="dot" id="pred-dot">●</span> <span id="pred-text">live</span> <span class="dimc" id="pred-map"></span></div>
 
     <div class="panel">
       <h3>Control <span id="view-now"></span></h3>
@@ -44,6 +45,9 @@
       <div class="row2"><label>Outside changes</label>
         <span class="seg" data-setting="idle"><button data-v="2s">Check every 2 s</button><button data-v="10s">10 s</button><button data-v="off">Off</button></span>
         <span class="hint">clock, syncs, a real finger</span></div>
+      <div class="row2"><label>Predicted screen</label>
+        <span class="seg" data-setting="predict"><button data-v="off">Off</button><button data-v="line">Console line</button><button data-v="glow">Line + glow</button></span>
+        <span class="hint">shows the page at once; the real one replaces it</span></div>
       <div class="row2"><label>Body</label>
         <span class="seg" data-setting="body"><button data-v="gloss">Gloss</button><button data-v="flat">Flat</button></span>
         <label class="inline">Buttons</label>

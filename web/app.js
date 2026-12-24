@@ -9,10 +9,12 @@ const W = 240, H = 320, FRAME_MS = 12, MAX_SEGMENTS = 24, MAX_MS = 10000;
 const $ = (id) => document.getElementById(id);
 
 const ui = {
-  settings: { body: 'gloss', buttons: 'shaded', moving: '2fps', idle: '2s', github: '1m' },
+  settings: { body: 'gloss', buttons: 'shaded', moving: '2fps', idle: '2s', github: '1m', predict: 'line' },
   rf: false, keepAwake: false, inputOn: true,
   status: 'connecting', state: null, frameSeq: 0, screenOn: true,
   link: [], cpu: [], lastFrame: null, destinations: [],
+  pred: null,   // the screen shown is a guess: { id, kind: 'map'|'wait'|'drag', label, t0, seq0 }
+  mapCounts: null,
 };
 
 // ------------------------------------------------------------------ bridge calls
@@ -51,7 +53,7 @@ const LOCAL_KEYS = new Set([364, 102]);
 const MAYBE_LOCAL = new Set([74, 78, 148, 149, 202, 203]);
 const NOT_ON_950 = /^ev(1[6-9]|2[0-7])$/; // the number pad: the 950 has none
 
-let card = null, screenCanvas = null, trailCanvas = null, overlay = null, badge = null;
+let card = null, screenCanvas = null, trailCanvas = null, overlay = null, badge = null, mark = null;
 
 function keyIdOf(el) {
   if (!el) return null;
@@ -109,6 +111,10 @@ async function buildCard() {
     .local950 { box-shadow: 0 0 0 1.5px #3cc27a, 0 2px 4px #0009 !important; }
     .maybe950 { box-shadow: 0 0 0 1.5px #6b5320, 0 2px 4px #0009 !important; }
     .pressed950 { filter: brightness(1.6) !important; }
+    .pc950 .mark { position: absolute; inset: 0; pointer-events: none; }
+    .pc950.glow.pred-map .mark { box-shadow: inset 0 0 0 2px #f0a020, inset 0 0 12px #f0a020aa; }
+    .pc950.glow.pred-wait .mark { box-shadow: inset 0 0 0 2px #cfd3db, inset 0 0 10px #cfd3db88; }
+    .pc950.pred-wait canvas.scr { filter: saturate(.55) brightness(.8); }
   `;
   root.append(st);
 
@@ -118,6 +124,7 @@ async function buildCard() {
   wrap.className = 'pc950';
   screenCanvas = document.createElement('canvas');
   screenCanvas.width = W; screenCanvas.height = H;
+  screenCanvas.className = 'scr';
   trailCanvas = document.createElement('canvas');
   trailCanvas.width = W; trailCanvas.height = H;
   overlay = document.createElement('div');
@@ -125,7 +132,9 @@ async function buildCard() {
   overlay.textContent = 'Remote screen off. Click to wake it.';
   badge = document.createElement('div');
   badge.className = 'badge';
-  wrap.append(screenCanvas, trailCanvas, overlay, badge);
+  mark = document.createElement('div');
+  mark.className = 'mark';
+  wrap.append(screenCanvas, trailCanvas, mark, overlay, badge);
   // Hide the card's own LCD contents rather than removing them: its clock
   // and pager timers keep writing to them.
   for (const ch of scr.children) ch.style.display = 'none';
@@ -133,6 +142,7 @@ async function buildCard() {
   new MutationObserver(() => { if (!scr.contains(wrap)) scr.append(wrap); }).observe(scr, { childList: true });
   if (ui.lastFrame) drawFrame(ui.lastFrame);
   setScreenOn(ui.screenOn);
+  showPredMark();
   attachTouch(root, wrap);
   attachKeys(root);
   markKeys();
@@ -263,6 +273,7 @@ function attachTouch(root, el) {
     const [x, y] = toScreen(ev);
     pts = [[x, y, performance.now()]];
     clearTrail(); drawTrail(pts);
+    dragStart();
   }, true);
   root.addEventListener('pointermove', (ev) => {
     if (!pts) return;
@@ -274,14 +285,15 @@ function attachTouch(root, el) {
       if (x !== last[0] || y !== last[1]) pts.push([x, y, e.timeStamp || performance.now()]);
     }
     drawTrail(pts);
+    dragMove(pts);
   }, true);
   const finish = (ev, cancelled) => {
     if (!pts) return;
     ev.stopPropagation();
     const tUp = performance.now();
     const p = pts; pts = null;
-    if (cancelled) { clearTrail(); return; }
-    sendContact(p, tUp);
+    if (cancelled) { clearTrail(); dragEnd(false); return; }
+    dragEnd(sendContact(p, tUp) === 'path');
     setTimeout(clearTrail, 450);
   };
   root.addEventListener('pointerup', (ev) => finish(ev, false), true);
@@ -315,7 +327,7 @@ function sendContact(pts, tUp) {
   for (const [x, y] of pts) far = Math.max(far, Math.hypot(x - sx, y - sy));
   if (far < 5) {
     act({ kind: 'tap', x: sx, y: sy, ms: Math.max(20, Math.min(MAX_MS, dur)) });
-    return;
+    return 'tap';
   }
   const seq = pts.slice();
   if (tUp - seq[seq.length - 1][2] > 24) { // held still before lifting
@@ -338,6 +350,7 @@ function sendContact(pts, tUp) {
   const a = keep[keep.length - 2], b = keep[keep.length - 1];
   const fast = Math.hypot(b[0] - a[0], b[1] - a[1]) / Math.max(1, b[2] - a[2]) > 0.5;
   act({ kind: 'path', points, fling: fast });
+  return 'path';
 }
 
 // Douglas-Peucker on (x, y, time) with the end kept dense: the last ~72 ms of
@@ -408,6 +421,7 @@ async function fetchFrame(seq) {
         ui.frameSeq = got;
         ui.lastFrame = new Uint16Array(buf);
         drawFrame(ui.lastFrame);
+        if (ui.pred && got > ui.pred.seq0) endPred(null);
       }
       if (got >= frameWanted) break;
     }
@@ -415,6 +429,15 @@ async function fetchFrame(seq) {
 }
 
 const rgba = new ImageData(W, H);
+function toRgba(px) {
+  const d = rgba.data;
+  for (let i = 0, o = 0; i < px.length; i++, o += 4) {
+    const v = px[i];
+    const r = v >> 11, g = (v >> 5) & 63, b = v & 31;
+    d[o] = (r << 3) | (r >> 2); d[o + 1] = (g << 2) | (g >> 4); d[o + 2] = (b << 3) | (b >> 2); d[o + 3] = 255;
+  }
+  return rgba;
+}
 function drawFrame(px) {
   if (!screenCanvas) return;
   const d = rgba.data;
@@ -424,6 +447,130 @@ function drawFrame(px) {
     d[o] = (r << 3) | (r >> 2); d[o + 1] = (g << 2) | (g >> 4); d[o + 2] = (b << 3) | (b >> 2); d[o + 3] = 255;
   }
   screenCanvas.getContext('2d').putImageData(rgba, 0, 0);
+}
+
+// ------------------------------------------------------------------ the screen: predicted pictures
+// After a tap, key or jump the bridge says what it expects: a page from the screen map
+// ('map'), or that it hasn't seen where this leads ('wait'). A drag is predicted here by
+// moving the last picture with the mouse. Any real picture newer than the guess replaces it.
+const HEADER = 36;   // rows a drag leaves in place (status bar and page title)
+let dragImg = null, dragAxis = null;
+
+function predictOn() { return ui.settings.predict !== 'off'; }
+
+function startPred(p) {
+  ui.pred = { ...p, t0: performance.now(), seq0: ui.frameSeq };
+  showPredMark();
+  clearTimeout(startPred.safety);
+  const id = ui.pred.id;
+  startPred.safety = setTimeout(() => { if (ui.pred && ui.pred.id === id) { if (ui.lastFrame) drawFrame(ui.lastFrame); endPred(null, true); } }, 8000);
+}
+
+function endPred(info, gaveUp) {
+  const p = ui.pred;
+  if (!p) return;
+  ui.pred = null;
+  clearTrail();
+  showPredMark();
+  const ms = info && info.ms != null ? info.ms : Math.round(performance.now() - p.t0);
+  let text;
+  if (gaveUp) text = 'live (no new picture came)';
+  else if (info && info.cancelled) text = 'live (the action didn\'t run)';
+  else {
+    const what = p.kind === 'map' ? 'confirmed' : p.kind === 'drag' ? 'drag confirmed' : 'arrived';
+    text = `${what}${info && info.label ? ' · ' + info.label : ''} · ${ms} ms` + (info && info.matched === false ? ' (a different page than predicted)' : '');
+  }
+  $('pred-text').textContent = text;
+}
+
+function showPredMark() {
+  const p = ui.pred;
+  const line = $('pred-line');
+  line.className = 'predline' + (p ? (p.kind === 'wait' ? ' wait' : ' map') : '');
+  const wrap = screenCanvas && screenCanvas.parentElement;
+  if (wrap) {
+    wrap.classList.toggle('pred-map', !!p && p.kind !== 'wait');
+    wrap.classList.toggle('pred-wait', !!p && p.kind === 'wait');
+    wrap.classList.toggle('glow', ui.settings.predict === 'glow');
+  }
+  if (p) tickPred();
+  const c = ui.mapCounts;
+  $('pred-map').textContent = c ? `· map: ${c.pages} page${c.pages === 1 ? '' : 's'}, ${c.moves} move${c.moves === 1 ? '' : 's'}` : '';
+}
+
+function tickPred() {
+  const p = ui.pred;
+  if (!p) return;
+  const ms = Math.round(performance.now() - p.t0);
+  $('pred-text').textContent = p.kind === 'map' ? `predicted ${p.label} (map) · ${ms} ms`
+    : p.kind === 'drag' ? `predicted (drag) · ${ms} ms`
+    : `waiting · ${p.label} · ${ms} ms`;
+}
+setInterval(tickPred, 100);
+
+async function onPredict(p) {
+  if (!predictOn() || !screenCanvas) return;
+  startPred(p);
+  if (p.kind === 'wait') {
+    if (p.at) drawRing(p.at[0], p.at[1]);
+    return;
+  }
+  try {
+    const r = await fetch(`/predicted?t=${encodeURIComponent(TOKEN)}&id=${p.id}`, { cache: 'no-store' });
+    if (!r.ok) return;
+    const buf = await r.arrayBuffer();
+    if (ui.pred && ui.pred.id === p.id) drawFrame(new Uint16Array(buf));
+  } catch { /* the real picture is on its way anyway */ }
+}
+
+function onPredictEnd(info) {
+  if (!ui.pred || ui.pred.id !== info.id) return;
+  // A new picture may still be downloading: give it a moment, then show the last real one.
+  setTimeout(() => {
+    if (!ui.pred || ui.pred.id !== info.id) return;
+    if (frameWanted <= ui.frameSeq && ui.lastFrame) drawFrame(ui.lastFrame);
+    endPred(info);
+  }, 250);
+}
+
+function drawRing(x, y) {
+  const g = trailCanvas.getContext('2d');
+  g.clearRect(0, 0, W, H);
+  g.lineWidth = 2.5; g.strokeStyle = 'rgba(255,255,255,.9)';
+  g.beginPath(); g.arc(x + 0.5, y + 0.5, 15, 0, 7); g.stroke();
+  g.lineWidth = 5; g.strokeStyle = 'rgba(255,255,255,.25)';
+  g.beginPath(); g.arc(x + 0.5, y + 0.5, 19, 0, 7); g.stroke();
+}
+
+function dragStart() {
+  dragImg = null; dragAxis = null;
+  if (!predictOn() || !ui.lastFrame || !ui.screenOn) return;
+  dragImg = document.createElement('canvas');
+  dragImg.width = W; dragImg.height = H;
+  dragImg.getContext('2d').putImageData(toRgba(ui.lastFrame), 0, 0);
+}
+
+function dragMove(pts) {
+  if (!dragImg || pts.length < 2) return;
+  const [sx, sy] = pts[0], [x, y] = pts[pts.length - 1];
+  const dx = x - sx, dy = y - sy;
+  if (!dragAxis) { if (Math.hypot(dx, dy) < 5) return; dragAxis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y'; }
+  const g = screenCanvas.getContext('2d');
+  g.drawImage(dragImg, 0, 0);
+  g.save();
+  g.beginPath(); g.rect(0, HEADER, W, H - HEADER); g.clip();
+  g.fillStyle = '#000'; g.fillRect(0, HEADER, W, H - HEADER);
+  if (dragAxis === 'y') g.drawImage(dragImg, 0, HEADER, W, H - HEADER, 0, HEADER + dy, W, H - HEADER);
+  else g.drawImage(dragImg, 0, HEADER, W, H - HEADER, dx, HEADER, W, H - HEADER);
+  g.restore();
+}
+
+function dragEnd(sent) {
+  const moved = !!dragImg && !!dragAxis;
+  dragImg = null; dragAxis = null;
+  if (!moved) return;
+  if (sent) startPred({ id: -Date.now(), kind: 'drag', label: 'drag' });
+  else if (ui.lastFrame) drawFrame(ui.lastFrame);
 }
 
 function setScreenOn(on) {
@@ -509,6 +656,7 @@ function applySettings(s) {
       for (const b of seg.querySelectorAll('button')) pressed(b.id || (b.id = `seg-${seg.dataset.setting}-${b.dataset.v}`), ui.settings[seg.dataset.setting] === b.dataset.v);
     }
     if (bodyChanged || !card) buildCard();
+    showPredMark();
   }
   if ('rf' in s) { ui.rf = s.rf; pressed('sw-rf', ui.rf); markKeys(); }
   if ('keep_awake' in s) { ui.keepAwake = s.keep_awake; pressed('sw-awake', ui.keepAwake); }
@@ -540,6 +688,7 @@ function connectEvents() {
       sel.value = 'graphic-themes';
     }
     applySettings({ settings: s.settings, rf: s.rf, keep_awake: s.keep_awake, input_on: s.input_on });
+    ui.mapCounts = s.map; showPredMark();
     showStatus(s.status, '');
     showHello(s.hello);
     if (s.state) showState(s.state);
@@ -551,6 +700,9 @@ function connectEvents() {
   es.addEventListener('screen', (e) => setScreenOn(JSON.parse(e.data).on));
   es.addEventListener('frame', (e) => { const m = JSON.parse(e.data); ui.frameMeta = m; frameAge(); fetchFrame(m.seq); });
   es.addEventListener('receipt', (e) => addGesture(JSON.parse(e.data)));
+  es.addEventListener('predict', (e) => onPredict(JSON.parse(e.data)));
+  es.addEventListener('predict_end', (e) => onPredictEnd(JSON.parse(e.data)));
+  es.addEventListener('map', (e) => { ui.mapCounts = JSON.parse(e.data); showPredMark(); });
   es.addEventListener('log', (e) => { const l = JSON.parse(e.data); log(l.level, l.text, l.t); });
   es.addEventListener('settings', (e) => applySettings(JSON.parse(e.data)));
   es.addEventListener('link', (e) => {

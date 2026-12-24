@@ -2,7 +2,7 @@
 
 This is a desktop window for the Harmony Elite 950, allowing you to easily see the remote's exact screen on your PC and drive it with your mouse and keyboard over the USB cable.
 
-The window is your HArmony-NX remote (Gloss or Flat body, Shaded or Flat buttons), with the 950's live screen in its LCD at real size (240×320), and a debug console beside it. The console has two tabs: **Remote** (the controls below) and **GitHub** (harmony-ng PRs, CI, reviews and releases, with alerts; see [The GitHub tab](#the-github-tab)).
+The window is your Harmony-NX remote (Gloss or Flat body, Shaded or Flat buttons), with the 950's live screen in its LCD at real size (240×320), and a debug console beside it. The console has two tabs: **Remote** (the controls below) and **GitHub** (harmony-ng PRs, CI, reviews and releases, with alerts; see [The GitHub tab](#the-github-tab)).
 
 ## What you need
 
@@ -42,12 +42,14 @@ py -3.13 pc_control.py --sim
 - **950 CPU:** the remote's CPU load, including what this app costs it.
 - **Screen:** live or off, and whether it's settled or moving.
 - **Last frame:** compressed size, fetch time, age, and whether its hash matched.
+- **Screen line** (under the meters): *live* when the remote's screen shows the real picture; *predicted* (amber) while it shows a page from the screen map; *waiting* (grey) after a tap on something the map hasn't seen yet; then how long the real picture took, and whether it matched the prediction. It also counts the pages and moves in the map.
 - **Gestures:** the receipt `remote_ui` returned for each action: status, frames, the view afterwards and mismatches.
 - **Log:** this app's log. *Show remote_ui log* adds the last 40 lines of the remote's own log.
 
 **Settings** (saved in `settings.json`, except RF keys):
 - **While moving:** how often frames come while the screen animates: *Settled only*, *2 fps* or *5 fps*. The settled frame is always fetched.
 - **Outside changes:** how often the app looks for changes nobody at the PC made, such as the clock, a Hub sync or a real finger: every *2 s*, *10 s* or *Off*. A look costs the remote one hash of the screen (about 10–20 ms of its CPU); a frame is sent only if the screen changed.
+- **Predicted screen:** *Off*, *Console line* (the default) or *Line + glow*, which also puts an amber (predicted) or grey (waiting) edge round the screen. See [The screen map](#the-screen-map).
 - **Body** and **Buttons** change the remote's look.
 
 **Tools:** *Save screenshot* writes the current frame to `shots/` as a PNG, *Copy screenshot* puts it on the clipboard, and *Refresh screen* fetches a fresh frame.
@@ -78,6 +80,17 @@ The GitHub tab watches [Harmony-NG/harmony-ng](https://github.com/Harmony-NG/har
 
 **Notices** (amber, in the timeline): CI passing on your PR, a conflict resolved, another PR starting to change files your PR changes, CI failing on main. Everything else (other people's PRs, pushes, label changes, new commits on main) is listed quietly.
 
+## The screen map
+
+The real picture reaches the window a little after the remote has finished (the 950 has to read, hash and compress its screen first). To hide that wait, the window shows what it expects straight away and swaps in the real picture when it arrives.
+
+- **It learns as you use it.** Each time the remote settles on a page, the picture is filed under that page's name, which comes from the remote's own state reply (view, settings page, menu, selection, scroll). Each tap, key or *Go to* jump is remembered as "on this page, this led to that page". Nothing extra is fetched from the remote for this.
+- **Next time, the page appears at once,** with the status bar (signal, battery, clock) copied from the latest real picture. The console line says *predicted* until the real picture replaces it.
+- **A page it hasn't seen** keeps the old screen, dimmed, with a ring where you tapped, until the real one arrives and joins the map.
+- **Drags** move the last picture with the mouse (below the title bar) and keep it there until the real picture confirms where the list stopped.
+- **Keys that go to the Hub** (volume and the like) aren't predicted unless the map has seen them, so they don't dim the screen.
+- **When the UI changes,** the next real picture replaces the stored page and the latest move wins. The map is `screen-map.sqlite` next to the app (`screen-map-sim.sqlite` with `--sim`); delete it to start again.
+
 ## How it works
 
 - `pc_control.py` is a local bridge (127.0.0.1 only, with a random per-run token). It opens two persistent SSH sessions to the 950:
@@ -87,6 +100,7 @@ The GitHub tab watches [Harmony-NG/harmony-ng](https://github.com/Harmony-NG/har
 - The window is an Edge (or Chrome) app window in its own bare profile, `.edge-harmony-ng\` next to the app, named harmony-ng. Your own browser profiles are never used. Add-ons, sync and Edge's automatic sign-in (`--disable-features=msImplicitSignin`) are off, so no account is attached and no welcome pages or second window open. Delete the folder any time; it's recreated on the next start.
 - `web/` holds the window. `web/vendor/harmony-remote-ng/` is a copy of the card from [Harmony-NX](https://github.com/DARKFiB3R/harmony-nx) (formerly harmony-remote-ng) (MIT; see `SOURCE.txt` there).
 - `github_watch.py` is the GitHub watcher: conditional REST requests with the token from `gh auth token --user DARKFiB3R`, the rules that decide what's an alert, and `github.sqlite`. Start with `--no-github` to turn it off.
+- `screen_map.py` is the screen map (see above).
 - `sim950.py` is the simulated 950. `test_pc_control.py` holds the host tests: `py -3.13 -B test_pc_control.py`.
 
 ## Limits
