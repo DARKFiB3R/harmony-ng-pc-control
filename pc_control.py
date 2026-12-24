@@ -577,6 +577,8 @@ class Controller:
         self.settled_evt = threading.Event()
         self.map_running = False
         self.map_skipped = 0
+        self.needs_activity = set()   # pages Map the UI skipped because no activity was on (by view)
+        self.activity_ready = False   # ...and you're on one of them now, so they can be mapped
         self.map_stop = threading.Event()
         self.remap_later = None  # the reasons the user put off with Later
         self.on_remote_change = None   # called when remote_ui or its settings file changed (for 950 backups)
@@ -1081,6 +1083,9 @@ class Controller:
                            f"{stale_ui} stored page{'s' if stale_ui != 1 else ''} need checking.")
         if stale_hub:
             reasons.append(f"The Hub's activities or devices changed: {stale_hub} page{'s' if stale_hub != 1 else ''} may show old lists.")
+        if self.activity_ready:
+            names = ", ".join(sorted(n.replace("_", " ").capitalize() for n in self.needs_activity))
+            reasons.append(f"An activity is on, so the pages Map the UI skipped last time can be mapped now ({names}).")
         if pages and not mine and self.theme:
             reasons.append(f"The remote's theme is now {self.theme}, and no pages are mapped for it yet "
                            f"({len(pages)} for other themes).")
@@ -1106,6 +1111,8 @@ class Controller:
         self.map_running = True
         self.map_stop.clear()
         self.map_skipped = 0
+        if not keys:
+            self.needs_activity, self.activity_ready = set(), False
         steps = []
         if keys:
             for key in keys:
@@ -1205,6 +1212,10 @@ class Controller:
             self.map.learn_page(key, label, self.frame, self.remote_info.get("ui_md5"), self.hub_digest)
             self.learned = (key, self.frame_hash)
             self.publish_map()
+        if (self.needs_activity and not self.activity_ready and key and not self.map_running
+                and screen_map.view_of(key) in self.needs_activity):
+            self.activity_ready = True     # an activity is on: the skipped pages exist now
+            self.publish_map()
         if self.map and self.learn_from and key:
             self.map.learn_move(*self.learn_from, key)
         self.learn_from = None
@@ -1297,6 +1308,8 @@ class Controller:
         self.bus.publish("receipt", row)
         if action.get("quiet_map"):
             self.map_skipped += status not in ("verified", "jumped", "state", "woke")
+            if action.get("kind") == "go" and "unavailable" in f"{status} {detail}":
+                self.needs_activity.add(action["dest"].replace("-", "_"))
             return   # Map the UI reports its steps on its own progress line
         level = "info" if status in ("verified", "jumped", "state", "woke") else "warn"
         took = f" ({row['ack_ms']} ms)" if ms is not None else ""

@@ -38,7 +38,7 @@ def page_key(st):
         parts.append(st.get("settings_page") or "-")
     if st.get("menu"):
         parts.append(f"menu{st.get('menu_selection', 0)}")
-    if view == "activity_commands":
+    if view in ("activity_commands", "favorites"):      # each activity has its own
         parts.append(f"act{st.get('selected_activity', -1)}")
     if view == "devices" and st.get("selected_device", -1) >= 0:
         parts.append(f"dev{st['selected_device']}")

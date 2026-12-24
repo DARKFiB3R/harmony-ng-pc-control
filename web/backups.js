@@ -154,7 +154,9 @@ export function mapEvent(st) {
   const pm = $('pred-map');
   pm.textContent = `· map: ${st.theme_pages} page${st.theme_pages === 1 ? '' : 's'}` + (st.stale ? `, ${st.stale} may be out of date` : '');
   pm.className = st.reasons.length ? 'ambc' : 'dimc';
-  $('pred-remap').hidden = !st.reasons.length || st.running;
+  // Always reachable: "Remap" when something changed, "Map the UI" otherwise.
+  $('pred-remap').hidden = !!st.running;
+  $('pred-remap').textContent = st.reasons.length ? 'Remap' : 'Map the UI';
   // banner, unless put off with Later or mapping now
   const show = st.reasons.length && !st.later && !st.running;
   $('remap-banner').hidden = !show;

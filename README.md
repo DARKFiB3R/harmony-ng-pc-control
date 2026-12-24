@@ -105,9 +105,9 @@ The real picture reaches the window a little after the remote has finished (the 
 - if the window is in the background and desktop alerts are allowed (the GitHub tab's *Desktop alerts* switch), a **Windows notification** says the same;
 - a guess shown from a page that may be out of date says so on the Screen line.
 
-A new `remote_ui` makes every page suspect; a change to the Hub's settings only the pages that list activities or devices (Activities, Activity commands, Devices, Favourites); a new theme starts its own set.
+A new `remote_ui` makes every page suspect; a change to the Hub's settings only the pages that list activities or devices (Activities, Activity commands, Devices, Favourites); a new theme starts its own set. Pages that need a running activity (Activity commands, Numpad, Favourites, Gestures) are skipped when no activity is on; once you start one and land on such a page, the banner offers to map them.
 
-**Map the UI** (the *Screen map* section of the Remote tab, or the banner) visits every screen so the map has them all: 19 *Go to* jumps, then the home pages by swiping left and right. It never taps: no activity, device, power, reboot or reset button is pressed. Left out: *Device* (needs a device number) and *Updates* (that page may start a check). Progress shows on a line under the Screen line, with *Stop*; your own clicks wait until it finishes. The *Screen map* section lists the stored pages for the current theme with their age; pages a jump has reached can be remapped on their own. *Forget the map* starts again from nothing.
+**Map the UI** (the link at the end of the Screen line, the *Screen map* section of the Remote tab, or the banner) visits every screen so the map has them all: 19 *Go to* jumps, then the home pages by swiping left and right. It never taps: no activity, device, power, reboot or reset button is pressed. Left out: *Device* (needs a device number) and *Updates* (that page may start a check). Progress shows on a line under the Screen line, with *Stop*; your own clicks wait until it finishes. The *Screen map* section lists the stored pages for the current theme with their age; pages a jump has reached can be remapped on their own. *Forget the map* starts again from nothing.
 
 ## Backups
 
