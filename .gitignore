@@ -4,3 +4,4 @@ __pycache__/
 github.sqlite*
 .edge-harmony-ng/
 screen-map*.sqlite*
+*.lnk
