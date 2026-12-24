@@ -88,11 +88,12 @@ HELPER_VERSION = "remote-ui-automation-v1"
 MOVING_FRAME_INTERVAL = {"settled": None, "2fps": 0.5, "5fps": 0.2}
 IDLE_INTERVAL = {"2s": 2.0, "10s": 10.0, "off": None}
 PREDICT = ("off", "line", "glow")   # predicted screen: off, console line only, line plus glow round the screen
-# Map the UI visits these with Go-to jumps. Left out: "device" (needs a device number) and
+# Map the UI visits these with Go-to jumps, then each device page by number. Left out:
 # "updates" (the update page may start a check).
 MAP_STEPS = ("activities", "activity-commands", "numpad", "favorites", "gestures", "devices", "settings",
              "preferences", "display", "controls", "power", "system", "themes", "graphic-themes",
              "colour-themes", "wallpaper", "theme-schedule", "day-theme", "night-theme")
+MAX_DEVICES = 64     # Map the UI opens device pages 1, 2, 3... until the remote refuses one, at most this many
 DEFAULT_SETTINGS = {"body": "gloss", "buttons": "shaded", "moving": "2fps", "idle": "2s", "github": "1m", "predict": "line", "trail": "on",
                     "hub_address": "", "backup_root": "", "backup_hub": "daily", "backup_950": "weekly+changes", "backup_950_size": "most"}
 
@@ -577,6 +578,7 @@ class Controller:
         self.settled_evt = threading.Event()
         self.map_running = False
         self.map_skipped = 0
+        self.map_last_ok = False
         self.needs_activity = set()   # pages Map the UI skipped because no activity was on (by view)
         self.activity_ready = False   # ...and you're on one of them now, so they can be mapped
         self.map_stop = threading.Event()
@@ -1113,34 +1115,60 @@ class Controller:
         self.map_skipped = 0
         if not keys:
             self.needs_activity, self.activity_ready = set(), False
-        steps = []
+        steps = []      # (kind, arg, device index)
         if keys:
             for key in keys:
                 route = self.map.route_to(key)
                 if route:
-                    steps.append(("go", route[0]))
+                    steps.append(("go", route[0], int(route[1]) if len(route) > 1 and route[1].isdigit() else 0))
         else:
-            steps = [("go", d) for d in MAP_STEPS] + [("go", "activities")] + [("swipe", "left")] * 4 + [("swipe", "right")] * 4
+            steps = ([("go", d, 0) for d in MAP_STEPS] + [("devices", None, 0)] + [("go", "activities", 0)] +
+                     [("swipe", "left", 0)] * 4 + [("swipe", "right", 0)] * 4)
         n, t0, done = len(steps), time.monotonic(), 0
-        self.log("info", f"mapping the UI: {n} step{'s' if n != 1 else ''} (jumps and home swipes only; no taps)")
+        self.log("info", f"mapping {n} page{'s' if n != 1 else ''}" if keys else
+                 f"mapping the UI: {n - 1} steps plus one per device (jumps and home swipes only; no taps)")
         try:
             if self.state and not self.state.get("screen_on"):
                 self.perform({"kind": "wake", "quiet": True})
                 self.settled_evt.wait(3)
-            for i, (kind, arg) in enumerate(steps):
-                if self.map_stop.is_set() or not self.connected:
-                    break
-                eta = round((time.monotonic() - t0) / i * (n - i)) if i else None
-                label = arg.replace("-", " ") if kind == "go" else f"swipe {arg}"
-                self.bus.publish("map_progress", {"running": True, "i": i + 1, "n": n, "label": label, "eta_s": eta})
-                action = ({"kind": "go", "dest": arg, "quiet_map": True} if kind == "go" else
-                          {"kind": "path", "fling": True, "quiet_map": True,
-                           "points": [[200, 200], [150, 200, 40], [90, 200, 40], [50, 200, 30]] if arg == "left" else
-                                     [[40, 200], [90, 200, 40], [150, 200, 40], [190, 200, 30]]})
+            def step(action, label):
+                nonlocal done
+                eta = round((time.monotonic() - t0) / done * (n - done)) if done and n > done else None
+                self.bus.publish("map_progress", {"running": True, "i": done + 1, "n": n, "label": label, "eta_s": eta})
                 self.settled_evt.clear()
+                self.map_last_ok = False
                 self.perform(action)
                 self.settled_evt.wait(6)
                 done += 1
+                return self.map_last_ok
+
+            for kind, arg, index in steps:
+                if self.map_stop.is_set() or not self.connected:
+                    break
+                if kind == "devices":
+                    # Each device's page, by number, until the remote refuses one (no more devices).
+                    # Opening a device's page only shows its commands; nothing is sent to the device.
+                    n -= 1
+                    for d in range(MAX_DEVICES):
+                        if self.map_stop.is_set() or not self.connected:
+                            break
+                        n += 1
+                        ok = step({"kind": "go", "dest": "device", "index": d, "quiet_map": True}, f"device {d + 1}")
+                        if not ok:
+                            self.map_skipped -= 1      # the end of the list, not a skipped page
+                            n -= 1
+                            done -= 1
+                            break
+                        if (self.state or {}).get("selected_device", d) != d:
+                            break                      # the remote went back to an earlier device: that was the last
+                    continue
+                if kind == "go":
+                    step({"kind": "go", "dest": arg, "index": index, "quiet_map": True}, arg.replace("-", " ") +
+                         (f" {index + 1}" if arg == "device" else ""))
+                else:
+                    step({"kind": "path", "fling": True, "quiet_map": True,
+                          "points": [[200, 200], [150, 200, 40], [90, 200, 40], [50, 200, 30]] if arg == "left" else
+                                    [[40, 200], [90, 200, 40], [150, 200, 40], [190, 200, 30]]}, f"swipe {arg}")
         finally:
             self.map_running = False
             stopped = self.map_stop.is_set()
@@ -1307,7 +1335,8 @@ class Controller:
                "reply": reply}
         self.bus.publish("receipt", row)
         if action.get("quiet_map"):
-            self.map_skipped += status not in ("verified", "jumped", "state", "woke")
+            self.map_last_ok = status in ("verified", "jumped", "state", "woke")
+            self.map_skipped += not self.map_last_ok
             if action.get("kind") == "go" and "unavailable" in f"{status} {detail}":
                 self.needs_activity.add(action["dest"].replace("-", "_"))
             return   # Map the UI reports its steps on its own progress line

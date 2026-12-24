@@ -193,6 +193,16 @@ def do(args):
         rec = {"key": code}
     elif cmd == "go":
         n = v[0]
+        if n == 21 and len(v) > 1 and v[1] >= 6:     # the simulated remote has 6 devices
+            line(json.dumps(dict(ui_state(st, "destination_unavailable"), ok=False)).replace(" ", ""))
+            line("@@RC 1")
+            return
+        if n == 21:
+            st.update(view="devices", sel=v[1] if len(v) > 1 else 0, jump=n, **{"from": 0, "to": 0, "a0": now(), "a1": now()})
+            save_state(st)
+            line(json.dumps(ui_state(st, "jumped")).replace(" ", ""))
+            line("@@RC 0")
+            return
         view = "activities" if n in (1, 3, 4, 5, 6) else "devices" if n in (2, 21) else "settings"
         st.update(view=view, sel=-1, jump=n, **{"from": 0, "to": 0, "a0": now(), "a1": now()})
         st["settings_page"] = "categories" if view != "settings" else "preferences"
