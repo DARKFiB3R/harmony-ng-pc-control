@@ -136,6 +136,7 @@ The **Backups** tab saves the Hub's settings and the 950's files to a folder on 
 - `web/` holds the window. `web/vendor/harmony-remote-ng/` is a copy of the card from [Harmony-NX](https://github.com/DARKFiB3R/harmony-nx) (formerly harmony-remote-ng) (MIT; see `SOURCE.txt` there).
 - `github_watch.py` is the GitHub watcher: conditional REST requests with the token from `gh auth token --user DARKFiB3R`, the rules that decide what's an alert, and `github.sqlite`. Start with `--no-github` to turn it off.
 - `screen_map.py` is the screen map, and `backups.py` the Hub and 950 backups (see above).
+- `tools/tour_every_page.py` visits every page of a running PC Control (jumps, swipes and keys; no taps) and prints, per move, whether the page was predicted and matched, with timings.
 - `sim950.py` is the simulated 950. `test_pc_control.py` holds the host tests: `py -3.13 -B test_pc_control.py`.
 
 ## Limits
