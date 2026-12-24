@@ -163,6 +163,21 @@ function fitCard() {
 }
 addEventListener('resize', () => { clearTimeout(fitCard.t); fitCard.t = setTimeout(fitCard, 80); });
 
+// Edge reopens an app window where it was last time, at its old size, whatever size the
+// bridge asks for. So once loaded, the window checks the screen it is on (in that screen's
+// own scaling) and shrinks and moves itself to fit inside the usable area.
+function fitWindow() {
+  const m = 8;
+  const aw = screen.availWidth - 2 * m, ah = screen.availHeight - 2 * m;
+  const left = (screen.availLeft || 0) + m, top = (screen.availTop || 0) + m;
+  const w = Math.min(outerWidth, aw), h = Math.min(outerHeight, ah);
+  if (w < outerWidth || h < outerHeight) resizeTo(w, h);
+  const x = Math.min(Math.max(screenX, left), left + aw - w), y = Math.min(Math.max(screenY, top), top + ah - h);
+  if (x !== screenX || y !== screenY) moveTo(x, y);
+}
+fitWindow();
+setTimeout(fitWindow, 600);   // again once Edge has finished restoring its placement
+
 function markKeys() {
   if (!card || !card.shadowRoot) return;
   const rm = card.shadowRoot.querySelector('.rm');
