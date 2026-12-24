@@ -375,6 +375,7 @@ class Bus:
 # Task Manager (and TrafficMonitor's stock build) make Windows read the USB network adapter's
 # statistics hundreds of times a second, and every read is a request to the 950 (measured 974
 # interrupts/s on the remote, against 27 without). The remote then lags, and so do these timings.
+IRQ_HIGH = 300       # USB interrupts a second on the 950 that mean something polls the adapter
 LOAD_APPS = {"taskmgr.exe": "Task Manager", "trafficmonitor.exe": "TrafficMonitor"}
 
 
@@ -570,6 +571,8 @@ class Controller:
         self.conf_at = 0.0
         self.irq_prev = None    # (USB interrupt count, time) on the 950, for the interrupt rate
         self.irq_s = None
+        self.irq_high = 0       # high readings in a row
+        self.own_usb_at = 0.0   # when this app last moved data on the link (pictures, gestures, backups)
         self.hub_digest = None  # the Hub's settings as of the last Hub backup (a hash)
         self.settled_evt = threading.Event()
         self.map_running = False
@@ -597,7 +600,7 @@ class Controller:
                 "keep_awake": self.keep_awake, "input_on": self.input_on, "state": self.state,
                 "frame": dict(self.frame_meta, seq=self.frame_seq) if self.frame else None,
                 "map": {k: v for k, v in self.map_status().items() if k != "pages_list"} if self.map else None,
-                "pc_load": watch_load.last, "irq_s": self.irq_s, "destinations": list(DESTINATIONS), "keys": KEYS, "possibly_local": sorted(POSSIBLY_LOCAL)}
+                "pc_load": watch_load.last, "irq_s": self.irq_s, "irq_high": self.irq_high >= 2, "destinations": list(DESTINATIONS), "keys": KEYS, "possibly_local": sorted(POSSIBLY_LOCAL)}
 
     def save_settings(self):
         try:
@@ -886,6 +889,7 @@ class Controller:
         self.frame_hash = got
         self.frame_seq += 1
         self.last_frame_at = time.monotonic()
+        self.own_usb_at = self.last_frame_at
         self.frame_meta = {"seq": self.frame_seq, "verified": verified, "bytes": nbytes,
                            "fetch_ms": round(1000 * (t2 - t0)), "decode_ms": round(1000 * (t2 - t1)),
                            "md5": got[:8], "at": time.time()}
@@ -1039,10 +1043,20 @@ class Controller:
         for line in lines:
             if line.startswith("IRQ ") and ":" in line:
                 count = int(line[4:].split(":", 1)[1].split()[0])
-                if self.irq_prev and now > self.irq_prev[1] and count >= self.irq_prev[0]:
-                    self.irq_s = round((count - self.irq_prev[0]) / (now - self.irq_prev[1]))
-                    self.bus.publish("usb", {"irq_s": self.irq_s, "apps": watch_load.last})
-                self.irq_prev = (count, now)
+                prev, self.irq_prev = self.irq_prev, (count, now)
+                if not prev or now <= prev[1] or count < prev[0]:
+                    continue
+                if self.own_usb_at >= prev[1] or self.map_running or self.busy_backup():
+                    # This app moved pictures or a backup over the link in that time: its own
+                    # interrupts would be counted as someone else's. Skip this reading.
+                    continue
+                self.irq_s = round((count - prev[0]) / (now - prev[1]))
+                self.irq_high = self.irq_high + 1 if self.irq_s > IRQ_HIGH else 0
+                self.bus.publish("usb", {"irq_s": self.irq_s, "high": self.irq_high >= 2, "apps": watch_load.last})
+
+    def busy_backup(self):
+        return bool(self.on_remote_change and getattr(self.on_remote_change, "__self__", None) and
+                    self.on_remote_change.__self__.busy.get("950"))
 
     def map_status(self):
         """What the window needs about the screen map: counts, pages for this theme, and why it may be out of date."""
@@ -1239,6 +1253,7 @@ class Controller:
         else:
             lines, rc, ms = self.ui_call(f"pcc_do {'--rf ' if rf else ''}{cmd}", timeout)
         self.last_action_at = time.monotonic()
+        self.own_usb_at = self.last_action_at
         self.ran_on_remote = True
         reply = self.first_json(lines)
         other = [l for l in lines if not l.lstrip().startswith("{") and not l.startswith("ui_inject: {")]

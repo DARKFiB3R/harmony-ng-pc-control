@@ -555,5 +555,28 @@ class MapHealth(unittest.TestCase):
         self.assertEqual(m.route_to("t|settings/display/list0"), ["display", "0"])
 
 
+class UsbRate(unittest.TestCase):
+    def reading(self, ctl, count, dt):
+        ctl.scr = FakeChannel([f"IRQ  58:  {count}     cp_intc  musb-hdrc", "@@END"])
+        ctl.irq_prev = (ctl.irq_prev[0], ctl.irq_prev[1] - dt) if ctl.irq_prev else None
+        ctl.check_irq()
+
+    def test_own_traffic_is_ignored_and_two_highs_warn(self):
+        ctl = pc.Controller(lambda: ["true"], pc.Bus())
+        ctl.events = []
+        ctl.bus.publish = lambda kind, data: ctl.events.append((kind, data))
+        self.reading(ctl, 1000, 0)                       # first reading: nothing to compare
+        self.reading(ctl, 1700, 10)                      # 70/s: fine
+        self.assertEqual(ctl.irq_s, 70)
+        ctl.own_usb_at = pc.time.monotonic()             # this app fetched a picture
+        self.reading(ctl, 11700, 10)                     # 1000/s, but our own: skipped
+        self.assertEqual(ctl.irq_s, 70)
+        ctl.own_usb_at = 0.0                             # quiet again
+        self.reading(ctl, 21700, 10)                     # 1000/s, nobody of ours
+        self.assertFalse(ctl.events[-1][1]["high"])      # one high reading isn't enough
+        self.reading(ctl, 31700, 10)
+        self.assertTrue(ctl.events[-1][1]["high"])
+
+
 if __name__ == "__main__":
     unittest.main()

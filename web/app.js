@@ -626,7 +626,7 @@ function showLoad() {
   u.textContent = irq == null ? '' : `USB ${irq}/s`;
   u.classList.toggle('hot', irq != null && irq > IRQ_HIGH);
   const b = $('load-banner');
-  b.hidden = !(irq != null && irq > IRQ_HIGH);
+  b.hidden = !(ui.irqHigh && irq != null && irq > IRQ_HIGH);   // two high readings in a row, none during our own traffic
   if (b.hidden) return;
   $('load-title').textContent = `The 950 is busy with USB: ${irq} interrupts a second (normal is under 100).`;
   $('load-why').textContent = apps.length
@@ -750,7 +750,7 @@ function connectEvents() {
     }
     applySettings({ settings: s.settings, rf: s.rf, keep_awake: s.keep_awake, input_on: s.input_on });
     ui.mapCounts = s.map; showPredMark();
-    ui.loadApps = s.pc_load || []; ui.irq = s.irq_s; showLoad();
+    ui.loadApps = s.pc_load || []; ui.irq = s.irq_s; ui.irqHigh = s.irq_high; showLoad();
     showStatus(s.status, '');
     showHello(s.hello);
     if (s.state) showState(s.state);
@@ -768,7 +768,7 @@ function connectEvents() {
   es.addEventListener('map_progress', (e) => mapProgress(JSON.parse(e.data)));
   es.addEventListener('backups', (e) => backupsEvent(JSON.parse(e.data)));
   es.addEventListener('pc_load', (e) => { ui.loadApps = JSON.parse(e.data).apps; showLoad(); });
-  es.addEventListener('usb', (e) => { const d = JSON.parse(e.data); ui.irq = d.irq_s; ui.loadApps = d.apps; showLoad(); });
+  es.addEventListener('usb', (e) => { const d = JSON.parse(e.data); ui.irq = d.irq_s; ui.irqHigh = d.high; ui.loadApps = d.apps; showLoad(); });
   es.addEventListener('log', (e) => { const l = JSON.parse(e.data); log(l.level, l.text, l.t); });
   es.addEventListener('settings', (e) => applySettings(JSON.parse(e.data)));
   es.addEventListener('link', (e) => {
