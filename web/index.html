@@ -14,16 +14,24 @@
     <nav class="tabs" role="tablist">
       <button role="tab" id="tab-btn-remote" data-tab="remote" aria-selected="true">Remote</button>
       <button role="tab" id="tab-btn-github" data-tab="github" aria-selected="false">GitHub <span class="count" id="gh-count" hidden></span></button>
+      <button role="tab" id="tab-btn-backups" data-tab="backups" aria-selected="false">Backups</button>
     </nav>
 
     <div class="tab-body" id="tab-remote">
+    <div class="remap" id="remap-banner" hidden>
+      <b>The remote's pages may have changed.</b> <span id="remap-why"></span>
+      <div class="btns"><button class="btn primary" id="remap-now">Map the UI now</button><button class="btn" id="remap-later">Later</button>
+        <span class="hint">until then, guesses are marked as possibly out of date</span></div>
+    </div>
     <div class="meters">
       <div class="meter"><span>Link</span><b id="m-link">–</b><svg viewBox="0 0 100 22" preserveAspectRatio="none"><polyline id="s-link" fill="none" stroke="#7fd6ff" stroke-width="1.5"/></svg></div>
       <div class="meter"><span>950 CPU</span><b id="m-cpu">–</b><svg viewBox="0 0 100 22" preserveAspectRatio="none"><polyline id="s-cpu" fill="none" stroke="#e23a3a" stroke-width="1.5"/></svg></div>
       <div class="meter"><span>Screen</span><b id="m-screen">–</b><span id="m-screen-sub">&nbsp;</span></div>
       <div class="meter"><span>Last frame</span><b id="m-frame">–</b><span id="m-frame-sub">&nbsp;</span></div>
     </div>
-    <div class="predline" id="pred-line"><span class="k">Screen</span> <span class="dot" id="pred-dot">●</span> <span id="pred-text">live</span> <span class="dimc" id="pred-map"></span></div>
+    <div class="predline" id="pred-line"><span class="k">Screen</span> <span class="dot" id="pred-dot">●</span> <span id="pred-text">live</span> <span class="dimc" id="pred-map"></span> <button class="link" id="pred-remap" hidden>Remap</button></div>
+    <div class="mapline" id="map-line" hidden><span class="k">Map</span> <span class="dot">●</span> <span id="map-text"></span> · <button class="link" id="map-stop">Stop</button>
+      <div class="bar"><i id="map-bar"></i></div></div>
 
     <div class="panel">
       <h3>Control <span id="view-now"></span></h3>
@@ -70,6 +78,15 @@
       <div class="log" id="log"></div>
     </div>
 
+    <details class="sec" id="map-sec">
+      <summary>Screen map <b id="map-sum"></b></summary>
+      <div class="sec-body">
+        <table><thead><tr><th>page</th><th>stored</th><th></th></tr></thead><tbody id="map-pages"></tbody></table>
+        <div class="btns" style="margin-top:7px"><button class="btn primary" id="map-run">Map the UI</button><button class="btn" id="map-forget">Forget the map</button>
+          <span class="hint">visits every screen with Go-to jumps and home swipes; never taps</span></div>
+      </div>
+    </details>
+
     <div class="panel">
       <h3>Tools</h3>
       <div class="btns">
@@ -80,6 +97,41 @@
       <p class="keys-help">Mouse on the screen: click = tap, hold = long press, drag or flick = swipe (sent when you let go), wheel = scroll.
         Keys (on this tab): <kbd>A</kbd> Activities, <kbd>D</kbd> Devices, <kbd>W</kbd> wake; with RF keys on, arrows = D-pad, <kbd>Enter</kbd> OK, <kbd>Esc</kbd> Exit, <kbd>M</kbd> Menu.</p>
     </div>
+      <div class="panel">
+        <h3>Backups <span id="bk-mini-root"></span></h3>
+        <div class="bk-mini" id="bk-mini"></div>
+        <div class="btns" style="margin-top:7px"><button class="btn" id="bk-mini-more">Settings and list…</button><button class="btn" id="bk-mini-open">Open folder</button></div>
+      </div>
+    </div>
+
+    <div class="tab-body" id="tab-backups" hidden>
+      <div class="gh-body">
+      <div class="panel">
+        <h3>Hub <span id="bk-hub-status"></span></h3>
+        <div class="row2"><label for="bk-hub-addr">Address</label><input id="bk-hub-addr" class="txt" placeholder="http://192.168.1.10:8089"><button class="btn" id="bk-hub-addr-save">Save</button></div>
+        <div class="row2"><label for="bk-hub-token">Access token</label><input id="bk-hub-token" class="txt" type="password" placeholder="pat_… (an admin token from the Hub's web app)">
+          <button class="btn" id="bk-hub-token-save">Save</button><button class="btn" id="bk-hub-token-forget">Forget</button></div>
+        <div class="row2"><label>Automatic</label><span class="seg" data-setting="backup_hub"><button data-v="daily">Daily, if changed</button><button data-v="weekly">Weekly, if changed</button><button data-v="off">Off</button></span>
+          <span class="hint">keeps the newest 10 automatic backups</span></div>
+        <div class="row2"><label for="bk-hub-name">Back up now</label><input id="bk-hub-name" class="txt" placeholder="name (optional)"><button class="btn primary" id="bk-hub-run">Back up now</button>
+          <button class="btn" id="bk-hub-open">Open folder</button></div>
+        <p class="hint">Passwords and keys are left out, as the Hub does by default. Named backups are never removed for you.</p>
+        <table><thead><tr><th>when</th><th>kind</th><th>size</th><th>what changed</th><th></th></tr></thead><tbody id="bk-hub-list"></tbody></table>
+        <p class="hint">Encrypted GitHub gist backups (Harmony-NG PR #1110) will show here once that's merged and on your Hub.</p>
+      </div>
+      <div class="panel">
+        <h3>950 remote <span id="bk-950-status"></span></h3>
+        <div class="row2"><label>What</label><span class="seg" data-setting="backup_950_size"><button data-v="settings" title="Settings, themes and assets">Settings · 4.7 MB</button><button data-v="most" title="All of /data except the old remote_ui copies">Most · 12.9 MB</button><button data-v="all" title="All of /data, old remote_ui copies included">Everything · 26.7 MB</button></span></div>
+        <div class="row2"><label>Automatic</label><span class="seg" data-setting="backup_950"><button data-v="weekly+changes">Weekly + after changes</button><button data-v="weekly">Weekly</button><button data-v="off">Off</button></span>
+          <span class="hint">keeps 5; only while connected</span></div>
+        <div class="row2"><label for="bk-950-name">Back up now</label><input id="bk-950-name" class="txt" placeholder="name (optional)"><button class="btn primary" id="bk-950-run">Back up now</button>
+          <button class="btn" id="bk-950-open">Open folder</button></div>
+        <p class="hint">Read only: the remote's /data is copied with its own tar; nothing is written to it. Sizes measured 24 Dec 2026. "After changes" means a new remote_ui or a changed settings file.</p>
+        <table><thead><tr><th>when</th><th>kind</th><th>what</th><th>size</th><th></th></tr></thead><tbody id="bk-950-list"></tbody></table>
+      </div>
+      <div class="row2"><label for="bk-root-in">Folder</label><input id="bk-root-in" class="txt" style="width:340px"><button class="btn" id="bk-root-save">Save</button></div>
+      <p class="hint" id="bk-root"></p>
+      </div>
     </div>
 
     <div class="tab-body" id="tab-github" hidden>

@@ -5,7 +5,7 @@ This is a desktop app running in Edge for the Harmony Elite 950, allowing you (o
 <img width="1136" height="1368" alt="950 PC Control" src="https://github.com/user-attachments/assets/4e37c3f7-b07b-49d6-83f0-9d9720092951" />
 
 
-The window displays your remote hardware using [Harmony-NX](https://github.com/DARKFiB3R/harmony-nx) (Gloss or Flat body, Shaded or Flat buttons), with the 950's live screen in its LCD at real size (240×320), and a debug console beside it. The console has two tabs: **Remote** (the controls below) and **GitHub** (harmony-ng PRs, CI, reviews and releases, with alerts; see [The GitHub tab](#the-github-tab)).
+The window displays your remote hardware using [Harmony-NX](https://github.com/DARKFiB3R/harmony-nx) (Gloss or Flat body, Shaded or Flat buttons), with the 950's live screen in its LCD at real size (240×320), and a debug console beside it. The console has three tabs: **Remote** (the controls below), **GitHub** (harmony-ng PRs, CI, reviews and releases, with alerts; see [The GitHub tab](#the-github-tab)) and **Backups** (the Hub's settings and the 950's files, saved on this PC; see [Backups](#backups)).
 
 ## What you need
 
@@ -94,7 +94,36 @@ The real picture reaches the window a little after the remote has finished (the 
 - **Sideways swipes** (the home pages, settings pages) are learned like taps. While you drag sideways, the page the map expects slides in beside the current one; when you let go it shows in full until the real picture confirms it.
 - **Up and down drags** move the list with the mouse (below the title bar) and keep it there until the real picture confirms where it stopped. Lists stop in different places each time, so the map doesn't predict them.
 - **Keys that go to the Hub** (volume and the like) aren't predicted unless the map has seen them, so they don't dim the screen.
-- **When the UI changes,** the next real picture replaces the stored page and the latest move wins. The map is `screen-map.sqlite` next to the app (`screen-map-sim.sqlite` with `--sim`); delete it to start again.
+- **Go-to jumps** land on the same page from anywhere, so once a jump has been seen it's predicted from every page.
+- **One set of pages per theme.** The remote's settings file says which theme it shows (the day or night theme when the theme schedule is on), and the map keeps the pages for each theme apart.
+- **When the UI changes,** the next real picture replaces the stored page and the latest move wins. The map is `screen-map.sqlite` next to the app (`screen-map-sim.sqlite` with `--sim`).
+
+**Knowing when it's out of date.** Each stored page remembers which `remote_ui` and which Hub settings it was seen under. The app checks the remote's `remote_ui` and settings file on every connect and every 5 minutes (two checksums; nothing is written), and the Hub's settings with each Hub backup. When something changed:
+- a **banner** at the top of the Remote tab says what changed and how many pages it affects, with *Map the UI now* and *Later*;
+- the **Screen line** turns amber ("map: 23 pages, 9 may be out of date") with a *Remap* link;
+- if the window is in the background and desktop alerts are allowed (the GitHub tab's *Desktop alerts* switch), a **Windows notification** says the same;
+- a guess shown from a page that may be out of date says so on the Screen line.
+
+A new `remote_ui` makes every page suspect; a change to the Hub's settings only the pages that list activities or devices (Activities, Activity commands, Devices, Favourites); a new theme starts its own set.
+
+**Map the UI** (the *Screen map* section of the Remote tab, or the banner) visits every screen so the map has them all: 19 *Go to* jumps, then the home pages by swiping left and right. It never taps: no activity, device, power, reboot or reset button is pressed. Left out: *Device* (needs a device number) and *Updates* (that page may start a check). Progress shows on a line under the Screen line, with *Stop*; your own clicks wait until it finishes. The *Screen map* section lists the stored pages for the current theme with their age; pages a jump has reached can be remapped on their own. *Forget the map* starts again from nothing.
+
+## Backups
+
+The **Backups** tab saves the Hub's settings and the 950's files to a folder on this PC (`hub\` and `950\` inside it), without passwords. The folder is `Documents\Harmony-NG backups` unless you set another under *Folder*. A compact panel on the Remote tab shows the last backup of each and has *Back up now*.
+
+- **Hub:** the settings bundle the Hub exports (`GET /export/bundle`: devices, activities, settings, mappings, keys), with passwords and keys left out as the Hub does by default. It needs the Hub's address and an **admin access token** (`pat_…`), which you create in the Hub's web app. The token is stored in `hub-token.bin`, encrypted for your Windows user (Windows data protection), and never shown again or sent to the window.
+  - *Daily, if changed* (the default) or *Weekly, if changed*: an automatic backup is saved only when the Hub's settings differ from the last backup (the export's own time stamp is ignored). The list says which sections changed.
+  - The newest **10** automatic backups are kept. Backups you make with *Back up now* (optionally named) are never removed for you.
+- **950:** a `.tar.gz` of the remote's `/data`, read over SSH with the remote's own `tar`. Nothing is written to the remote. Sizes measured on 24 Dec 2026:
+  - *Settings* (about 4.7 MB): the settings files, themes, assets and resources;
+  - *Most* (12.9 MB, the default; about 7 MB compressed, 9 s): all of `/data` except the old `remote_ui.bak.*` copies;
+  - *Everything* (26.7 MB).
+  - *Weekly + after changes* (the default): weekly, and soon after the app notices a new `remote_ui` or a changed settings file. Only while the remote is connected and not being mapped. The newest **5** automatic backups are kept.
+- Each backup is a data file with a `.meta.json` note beside it (when, kind, name, size, what changed, and for the 950 which `remote_ui` it was). *Open folder* opens the folder; *delete* removes a backup after asking.
+- **Restoring** isn't in the app yet. A Hub backup is the file the Hub's own *Restore* page takes; a 950 backup is a normal tar archive.
+- When Harmony-NG's encrypted GitHub gist backups ([PR #1110](https://github.com/Harmony-NG/harmony-ng/pull/1110)) reach your Hub, they'll be listed here too.
+- With `--sim`, backups go to `sim-backups\` next to the app, against a simulated remote, and settings to `settings-sim.json`, so trying things never touches the real ones.
 
 ## How it works
 
@@ -106,7 +135,7 @@ The real picture reaches the window a little after the remote has finished (the 
 - The window is an Edge (or Chrome) app window in its own bare profile, `.edge-harmony-ng\` next to the app, named harmony-ng. Your own browser profiles are never used. Add-ons, sync and Edge's automatic sign-in (`--disable-features=msImplicitSignin`) are off, so no account is attached and no welcome pages or second window open. Delete the folder any time; it's recreated on the next start.
 - `web/` holds the window. `web/vendor/harmony-remote-ng/` is a copy of the card from [Harmony-NX](https://github.com/DARKFiB3R/harmony-nx) (formerly harmony-remote-ng) (MIT; see `SOURCE.txt` there).
 - `github_watch.py` is the GitHub watcher: conditional REST requests with the token from `gh auth token --user DARKFiB3R`, the rules that decide what's an alert, and `github.sqlite`. Start with `--no-github` to turn it off.
-- `screen_map.py` is the screen map (see above).
+- `screen_map.py` is the screen map, and `backups.py` the Hub and 950 backups (see above).
 - `sim950.py` is the simulated 950. `test_pc_control.py` holds the host tests: `py -3.13 -B test_pc_control.py`.
 
 ## Limits

@@ -3,6 +3,7 @@
 // (pc_control.py), which owns the SSH sessions to the remote.
 import './vendor/harmony-remote-ng/harmony-remote-ng-card.js';
 import { initGitHub, ghEvent } from './github.js';
+import { initBackups, backupsEvent, mapEvent, mapProgress } from './backups.js';
 
 const TOKEN = new URLSearchParams(location.search).get('t') || '';
 const W = 240, H = 320, FRAME_MS = 12, MAX_SEGMENTS = 24, MAX_MS = 10000;
@@ -516,8 +517,7 @@ function showPredMark() {
     wrap.classList.toggle('glow', ui.settings.predict === 'glow');
   }
   if (p) tickPred();
-  const c = ui.mapCounts;
-  $('pred-map').textContent = c ? `· map: ${c.pages} page${c.pages === 1 ? '' : 's'}, ${c.moves} move${c.moves === 1 ? '' : 's'}` : '';
+  if (ui.mapCounts && ui.mapCounts.reasons) mapEvent(ui.mapCounts);
 }
 
 function tickPred() {
@@ -745,7 +745,9 @@ function connectEvents() {
   es.addEventListener('receipt', (e) => addGesture(JSON.parse(e.data)));
   es.addEventListener('predict', (e) => onPredict(JSON.parse(e.data)));
   es.addEventListener('predict_end', (e) => onPredictEnd(JSON.parse(e.data)));
-  es.addEventListener('map', (e) => { ui.mapCounts = JSON.parse(e.data); showPredMark(); });
+  es.addEventListener('map', (e) => { ui.mapCounts = JSON.parse(e.data); mapEvent(ui.mapCounts); });
+  es.addEventListener('map_progress', (e) => mapProgress(JSON.parse(e.data)));
+  es.addEventListener('backups', (e) => backupsEvent(JSON.parse(e.data)));
   es.addEventListener('log', (e) => { const l = JSON.parse(e.data); log(l.level, l.text, l.t); });
   es.addEventListener('settings', (e) => applySettings(JSON.parse(e.data)));
   es.addEventListener('link', (e) => {
@@ -802,11 +804,13 @@ function selectTab(name) {
   for (const b of document.querySelectorAll('.tabs [data-tab]')) b.setAttribute('aria-selected', b.dataset.tab === name ? 'true' : 'false');
   $('tab-remote').hidden = name !== 'remote';
   $('tab-github').hidden = name !== 'github';
+  $('tab-backups').hidden = name !== 'backups';
   localStorage.setItem('tab', name);
 }
 document.querySelector('.tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) selectTab(b.dataset.tab); });
-selectTab(localStorage.getItem('tab') === 'github' ? 'github' : 'remote');
+selectTab(['github', 'backups'].includes(localStorage.getItem('tab')) ? localStorage.getItem('tab') : 'remote');
 initGitHub({ post, log, selectTab });
+initBackups({ post, log, selectTab, token: TOKEN });
 
 // Keyboard: the remote's keys while the window has focus and the Remote tab is showing.
 const KB = { a: ['Activities', 364], d: ['Devices', 102], ArrowUp: ['Up', 103], ArrowDown: ['Down', 108],

@@ -126,3 +126,27 @@ details.sec > summary b { color: #e6e8ee; margin-left: auto; }
 .predline .dot { color: #3cc27a; }
 .predline.map .dot { color: #f0a020; } .predline.map #pred-text { color: #f0a020; }
 .predline.wait .dot, .predline.wait #pred-text { color: #cfd3db; }
+
+/* remap banner, map progress, map panel, backups */
+.remap { border: 1px solid #6b5320; background: #2a2210; border-radius: 6px; padding: 8px 10px; }
+.remap[hidden] { display: none; }
+.remap b { color: var(--amber); }
+.remap .btns { margin-top: 7px; align-items: center; }
+.mapline { font: 12px Consolas, monospace; background: #15171c; border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px 6px; margin: -4px 0 0; }
+.mapline[hidden] { display: none; }
+.mapline .k { color: var(--dim); } .mapline .dot { color: var(--red); }
+.bar { height: 5px; background: #2a2e38; border-radius: 3px; overflow: hidden; margin-top: 5px; }
+.bar i { display: block; height: 100%; width: 0; background: var(--red); transition: width .3s; }
+.predline .ambc { color: var(--amber); }
+.sec-body { padding: 0 8px 8px; max-height: 220px; overflow-y: auto; }
+.bk-mini { margin-top: 8px; display: grid; grid-template-columns: auto 1fr auto; gap: 4px 10px; align-items: center; }
+.bk-mini b { font-weight: 600; }
+input.txt { background: #262a34; color: #e6e8ee; border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; font: inherit; width: 230px; }
+.pill { font: 11px Consolas, monospace; padding: 0 6px; border-radius: 9px; border: 1px solid var(--line); color: var(--dim); }
+.pill.man { color: #7fd6ff; border-color: #2c5568; }
+/* panels keep their height; the log gives way, and the Remote tab scrolls if the window is short */
+.tab-body > * { flex-shrink: 0; }
+.tab-body > .panel.grow { flex-shrink: 1; }
+#tab-remote { overflow-y: auto; padding-right: 2px; }
+#map-sum { text-transform: none; letter-spacing: 0; font-weight: normal; color: #e6e8ee; }
+#map-sec .sec-body table td:first-child { white-space: normal; }

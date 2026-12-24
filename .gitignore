@@ -5,3 +5,7 @@ github.sqlite*
 .edge-harmony-ng/
 screen-map*.sqlite*
 *.lnk
+hub-token.bin
+sim-backups/
+settings-sim.json
+hub-token-sim.bin

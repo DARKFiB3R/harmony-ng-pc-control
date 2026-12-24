@@ -19,6 +19,13 @@ FRAME_BYTES = W * H * 2
 TAP_CELL = 16              # taps within the same 16x16 px cell count as the same tap
 STATUS_ROWS = 30           # the status bar: rows refreshed from the latest real picture
 STATUS_COLS = ((24, 72), (160, 240))   # signal on the left; battery, clock and USB on the right
+# Pages that show the Hub's activities or devices: a change to the Hub's settings can change them.
+HUB_VIEWS = {"activities", "activity_commands", "devices", "favorites"}
+
+
+def view_of(key):
+    """The view part of a stored key ("theme-neon|devices/list0" -> "devices")."""
+    return key.split("|", 1)[-1].split("/", 1)[0]
 
 
 def page_key(st):
@@ -105,16 +112,39 @@ class ScreenMap:
             CREATE TABLE IF NOT EXISTS moves (src TEXT, sig TEXT, dst TEXT, seen REAL, times INTEGER DEFAULT 1,
                                               PRIMARY KEY (src, sig));
         """)
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(pages)")}
+        for col in ("ui TEXT", "hub TEXT"):           # which remote_ui and Hub settings a page was stored under
+            if col.split()[0] not in cols:
+                self.db.execute(f"ALTER TABLE pages ADD COLUMN {col}")
         self.db.commit()
 
-    def learn_page(self, key, label, frame):
+    def learn_page(self, key, label, frame, ui=None, hub=None):
         if not key or len(frame) != FRAME_BYTES:
             return
         blob = zlib.compress(frame, 6)
         with self.lock:
-            self.db.execute("INSERT INTO pages (key, label, frame, seen) VALUES (?,?,?,?) "
-                            "ON CONFLICT(key) DO UPDATE SET label=excluded.label, frame=excluded.frame, seen=excluded.seen",
-                            (key, label, blob, time.time()))
+            self.db.execute("INSERT INTO pages (key, label, frame, seen, ui, hub) VALUES (?,?,?,?,?,?) "
+                            "ON CONFLICT(key) DO UPDATE SET label=excluded.label, frame=excluded.frame, seen=excluded.seen, "
+                            "ui=excluded.ui, hub=excluded.hub",
+                            (key, label, blob, time.time(), ui, hub))
+            self.db.commit()
+
+    def pages(self):
+        """Every stored page without its picture: key, label, seen, ui, hub."""
+        with self.lock:
+            rows = self.db.execute("SELECT key, label, seen, ui, hub FROM pages ORDER BY label, key").fetchall()
+        return [dict(zip(("key", "label", "seen", "ui", "hub"), r)) for r in rows]
+
+    def route_to(self, key):
+        """A Go-to jump that has led to this page, as a destination name, or None."""
+        with self.lock:
+            row = self.db.execute("SELECT sig FROM moves WHERE dst=? AND sig LIKE 'go:%' ORDER BY seen DESC", (key,)).fetchone()
+        return row[0].split(":")[1:] if row else None
+
+    def forget(self):
+        with self.lock:
+            self.db.execute("DELETE FROM pages")
+            self.db.execute("DELETE FROM moves")
             self.db.commit()
 
     def learn_move(self, src, sig, dst):
@@ -136,6 +166,11 @@ class ScreenMap:
         with self.lock:
             row = self.db.execute("SELECT p.key, p.label, p.frame FROM moves m JOIN pages p ON p.key = m.dst "
                                   "WHERE m.src=? AND m.sig=?", (src, sig)).fetchone()
+            if not row and sig.startswith("go:"):
+                # A jump lands on the same page from anywhere (within the same theme).
+                ctx = src.split("|", 1)[0] + "|" if "|" in src else ""
+                row = self.db.execute("SELECT p.key, p.label, p.frame FROM moves m JOIN pages p ON p.key = m.dst "
+                                      "WHERE m.sig=? AND m.src LIKE ? ORDER BY m.seen DESC", (sig, ctx + "%")).fetchone()
             if row and count:
                 self.db.execute("UPDATE pages SET uses=uses+1 WHERE key=?", (row[0],))
                 self.db.commit()

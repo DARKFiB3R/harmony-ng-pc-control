@@ -10,6 +10,7 @@ import github_watch as gw
 import lzo1x
 import pc_control as pc
 import screen_map as sm
+import backups as bk
 
 
 class Lzo(unittest.TestCase):
@@ -385,7 +386,7 @@ class Predictions(unittest.TestCase):
         ctl.state = dict(ScreenMapRules.ST, view="activities")
         ctl.start_prediction({"kind": "key", "code": 102, "ms": 80})
         self.assertEqual(ctl.events[-1][1]["kind"], "map")
-        self.assertEqual(ctl.pred["key"], "devices/list0")
+        self.assertEqual(ctl.pred["key"], "theme|devices/list0")
         ctl.state = dict(ScreenMapRules.ST)
         ctl.page_settled()
         self.assertTrue([d for k, d in ctl.events if k == "predict_end"][-1]["matched"])
@@ -397,7 +398,7 @@ class Predictions(unittest.TestCase):
         ctl.settings["predict"] = "off"
         ctl.start_prediction({"kind": "key", "code": 102, "ms": 80})
         self.assertFalse([k for k, _ in ctl.events if k == "predict"])
-        self.assertEqual(ctl.learn_from, ("activities/list0", "key:102"))   # still learns while off
+        self.assertEqual(ctl.learn_from, ("theme|activities/list0", "key:102"))   # still learns while off
 
     def test_a_drag_guess_always_gets_an_answer(self):
         ctl = self.controller()
@@ -431,6 +432,127 @@ class UsbLink(unittest.TestCase):
         self.assertFalse(ctl.link_present())
         ctl.pc_ip = None                  # the simulator
         self.assertTrue(ctl.link_present())
+
+
+class BackupRules(unittest.TestCase):
+    def test_names_digest_and_changes(self):
+        self.assertEqual(bk.safe_name("before theme/work: v2!"), "before themework v2")
+        self.assertEqual(bk.safe_name("../../x"), "x")
+        a = {"version": 1, "timestamp": 1, "devices": [1], "activities": [2]}
+        b = dict(a, timestamp=99)
+        self.assertEqual(bk.bundle_digest(a), bk.bundle_digest(b))          # only the export time differs
+        c = dict(b, activities=[3])
+        self.assertNotEqual(bk.bundle_digest(a), bk.bundle_digest(c))
+        self.assertEqual(bk.changed_sections(a, c), ["activities"])
+        self.assertEqual(bk.changed_sections(None, c), [])
+
+    def test_retention_and_schedule(self):
+        entries = [{"kind": "auto", "when": i, "id": f"a{i}"} for i in range(13)] + [{"kind": "manual", "when": 1, "id": "m"}]
+        self.assertEqual([e["id"] for e in bk.to_prune(entries, 10)], ["a2", "a1", "a0"])   # manual ones never
+        self.assertTrue(bk.due("daily", None))
+        self.assertFalse(bk.due("daily", 1000, now=1000 + 3600))
+        self.assertTrue(bk.due("weekly", 0, now=8 * 86400))
+        self.assertFalse(bk.due("off", None))
+
+    def test_token_is_encrypted_for_this_user(self):
+        import os, tempfile
+        path = os.path.join(tempfile.mkdtemp(), "t.bin")
+        bk.save_token(path, "pat_0123456789abcdef")
+        with open(path, "rb") as f:
+            self.assertNotIn(b"pat_0123", f.read())
+        self.assertEqual(bk.load_token(path), "pat_0123456789abcdef")
+
+
+class HubBackup(unittest.TestCase):
+    """Against a stand-in Hub on 127.0.0.1."""
+
+    def setUp(self):
+        import http.server, threading, tempfile
+        test = self
+        self.bundle = {"version": 1, "timestamp": 1, "devices": {"d": 1}, "activities": {"a": 1}, "settings": {}, "mqtt": {},
+                       "secrets_left_out": [{"section": "wifi"}]}
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                if self.headers.get("Authorization") != "Bearer pat_good":
+                    self.send_response(401); self.end_headers(); self.wfile.write(b'{"error":"auth"}'); return
+                body = pc.json.dumps(dict(test.bundle, timestamp=pc.time.time())).encode()
+                self.send_response(200); self.send_header("X-Checksum-CRC32", "123"); self.end_headers(); self.wfile.write(body)
+        self.srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.addr = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        self.store = bk.Store(tempfile.mkdtemp())
+
+    def tearDown(self):
+        self.srv.shutdown()
+
+    def test_backup_skip_unchanged_and_changes(self):
+        r1 = bk.backup_hub(self.store, self.addr, "pat_good", "auto")
+        self.assertTrue(r1["saved"]["file"].endswith("_auto.json"))
+        self.assertEqual(bk.backup_hub(self.store, self.addr, "pat_good", "auto")["skipped"], True)
+        self.bundle["activities"] = {"a": 2}
+        r3 = bk.backup_hub(self.store, self.addr, "pat_good", "manual", "before change")
+        self.assertEqual(r3["saved"]["changed"], ["activities"])
+        self.assertEqual(r3["saved"]["name"], "before change")
+        self.assertEqual(len(self.store.list("hub")), 2)
+
+    def test_bad_token_says_what_to_do(self):
+        with self.assertRaises(bk.HubError) as cm:
+            bk.backup_hub(self.store, self.addr, "pat_bad", "auto")
+        self.assertIn("access token", str(cm.exception))
+
+
+class RemoteBackup(unittest.TestCase):
+    def test_tar_from_the_simulator(self):
+        import sys, tempfile, tarfile
+        store = bk.Store(tempfile.mkdtemp())
+        res = bk.backup_remote(store, [sys.executable, "-u", str(pc.HERE / "sim950.py")], "most", "auto", "",
+                               {"ui_md5": "abc", "conf_md5": "def"})
+        path = store.folder("950") / res["saved"]["file"]
+        with tarfile.open(path) as t:
+            self.assertIn("remote_settings.conf", t.getnames())
+        self.assertEqual(store.list("950")[0]["ui_md5"], "abc")
+        self.assertIn("--exclude='./remote_ui.bak*'", bk.remote_command("most"))
+        self.assertNotIn("--exclude", bk.remote_command("all"))
+
+
+class MapHealth(unittest.TestCase):
+    def test_theme_now(self):
+        info = {"theme": "theme-neon", "theme_auto": "0", "theme_day": "light", "theme_night": "dark",
+                "night_start": "16", "night_end": "7"}
+        self.assertEqual(pc.Controller.theme_now(info, hour=20), "theme-neon")
+        info["theme_auto"] = "1"
+        self.assertEqual(pc.Controller.theme_now(info, hour=20), "dark")
+        self.assertEqual(pc.Controller.theme_now(info, hour=3), "dark")
+        self.assertEqual(pc.Controller.theme_now(info, hour=12), "light")
+
+    def test_reasons_for_remapping(self):
+        ctl = Predictions().controller()
+        ctl.update_remote_info({"ui_md5": "a" * 32, "conf_md5": "c" * 32, "theme": "theme-neon", "theme_auto": "0"})
+        ctl.hub_digest = "h1"
+        ctl.state = dict(ScreenMapRules.ST)
+        ctl.page_settled()                                   # Devices stored under remote_ui aaaa and Hub h1
+        self.assertEqual(ctl.map_status()["reasons"], [])
+        ctl.hub_digest = "h2"
+        self.assertIn("Hub", ctl.map_status()["reasons"][0])
+        ctl.update_remote_info({"ui_md5": "b" * 32, "conf_md5": "c" * 32, "theme": "theme-neon", "theme_auto": "0"})
+        self.assertIn("remote_ui", ctl.map_status()["reasons"][0])
+        ctl.update_remote_info({"ui_md5": "b" * 32, "conf_md5": "d" * 32, "theme": "light", "theme_auto": "0"})
+        st = ctl.map_status()
+        self.assertEqual(st["theme_pages"], 0)
+        self.assertIn("theme is now light", st["reasons"][-1])
+
+    def test_jumps_predict_from_anywhere(self):
+        import os, tempfile
+        m = sm.ScreenMap(os.path.join(tempfile.mkdtemp(), "m.sqlite"))
+        m.learn_page("t|settings/display/list0", "Settings › display", bytes(sm.FRAME_BYTES))
+        m.learn_move("t|activities/list0", "go:display:0", "t|settings/display/list0")
+        self.assertEqual(m.predict("t|devices/list0", "go:display:0")[0], "t|settings/display/list0")
+        self.assertIsNone(m.predict("other|devices/list0", "go:display:0"))        # not across themes
+        self.assertEqual(m.route_to("t|settings/display/list0"), ["display", "0"])
 
 
 if __name__ == "__main__":

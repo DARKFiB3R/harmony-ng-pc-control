@@ -212,7 +212,33 @@ def do(args):
 cpu = [1000, 0, 500, 50000, 10]
 
 
+def info():
+    """What pcc_info prints on the real remote. PCC_SIM_UI and PCC_SIM_THEME let tests change it."""
+    ui = os.environ.get("PCC_SIM_UI", "5182")
+    theme = os.environ.get("PCC_SIM_THEME", "theme-neon")
+    return (f"ui_md5={hashlib.md5(ui.encode()).hexdigest()} conf_md5={hashlib.md5(theme.encode()).hexdigest()} "
+            f"theme={theme} theme_auto=0 theme_day=light theme_night=dark night_start=16 night_end=7")
+
+
+def fake_tar():
+    """Run as `sim950.py "cd /data && busybox tar cf - ..."`: a small tar, like a 950 backup."""
+    import io
+    import tarfile
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:
+        for name, body in (("remote_settings.conf", b"theme=theme-neon\ntimeout=15\n"),
+                           ("themes/theme-neon/theme.json", b"{}" * 2000)):
+            ti = tarfile.TarInfo(name)
+            ti.size = len(body)
+            t.addfile(ti, io.BytesIO(body))
+    out.write(buf.getvalue())
+    out.flush()
+
+
 def main():
+    if len(sys.argv) > 1 and "tar cf" in sys.argv[1]:
+        fake_tar()
+        return
     defs = True
     for raw in sys.stdin.buffer:
         text = raw.decode().strip()
@@ -228,7 +254,10 @@ def main():
         cmd, args = words[0], words[1:]
         st = load_state()
         if cmd == "pcc_hello":
-            line("HELLO stride=480 pan=0,0 version=remote-ui-automation-v1 helper=simulated ui_pid=4242 lzop=yes")
+            line("HELLO stride=480 pan=0,0 version=remote-ui-automation-v1 helper=simulated ui_pid=4242 lzop=yes " + info())
+            line("@@END")
+        elif cmd == "pcc_conf":
+            line("CONF " + info())
             line("@@END")
         elif cmd == "pcc_state":
             time.sleep(0.004)

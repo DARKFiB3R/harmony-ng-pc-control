@@ -26,6 +26,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
 import secrets
 import socket
 import shutil
@@ -39,6 +40,7 @@ import urllib.parse
 import webbrowser
 import zlib
 
+import backups
 import github_watch
 import screen_map
 import lzo1x
@@ -86,7 +88,13 @@ HELPER_VERSION = "remote-ui-automation-v1"
 MOVING_FRAME_INTERVAL = {"settled": None, "2fps": 0.5, "5fps": 0.2}
 IDLE_INTERVAL = {"2s": 2.0, "10s": 10.0, "off": None}
 PREDICT = ("off", "line", "glow")   # predicted screen: off, console line only, line plus glow round the screen
-DEFAULT_SETTINGS = {"body": "gloss", "buttons": "shaded", "moving": "2fps", "idle": "2s", "github": "1m", "predict": "line", "trail": "on"}
+# Map the UI visits these with Go-to jumps. Left out: "device" (needs a device number) and
+# "updates" (the update page may start a check).
+MAP_STEPS = ("activities", "activity-commands", "numpad", "favorites", "gestures", "devices", "settings",
+             "preferences", "display", "controls", "power", "system", "themes", "graphic-themes",
+             "colour-themes", "wallpaper", "theme-schedule", "day-theme", "night-theme")
+DEFAULT_SETTINGS = {"body": "gloss", "buttons": "shaded", "moving": "2fps", "idle": "2s", "github": "1m", "predict": "line", "trail": "on",
+                    "hub_address": "", "backup_root": "", "backup_hub": "daily", "backup_950": "weekly+changes", "backup_950_size": "most"}
 
 # Shell functions defined once per SSH session (BusyBox ash on the 950).
 # Every reply ends with a sentinel line, so the bridge always knows where a
@@ -99,9 +107,15 @@ pcc_page() { $B dd if=/dev/fb0 bs=$S skip=${1#*,} count=320 2>/dev/null; }
 pcc_hello() {
   v=$($UI version 2>/dev/null); m=$($B md5sum $UI 2>/dev/null); u=$($B pidof remote_ui)
   l=no; $B --list 2>/dev/null | $B grep -qx lzop && l=yes
-  echo "HELLO stride=$S pan=$(cat $FB/pan) version=$v helper=${m%% *} ui_pid=$u lzop=$l"
+  echo "HELLO stride=$S pan=$(cat $FB/pan) version=$v helper=${m%% *} ui_pid=$u lzop=$l $(pcc_info)"
   echo "@@END"
 }
+pcc_info() {
+  C=/data/remote_settings.conf; r=$($B md5sum /data/remote_ui 2>/dev/null); c=$($B md5sum $C 2>/dev/null)
+  echo -n "ui_md5=${r%% *} conf_md5=${c%% *}"
+  for k in theme theme_auto theme_day theme_night night_start night_end; do echo -n " $k=$($B sed -n "s/^$k=//p" $C)"; done
+}
+pcc_conf() { echo "CONF $(pcc_info)"; echo "@@END"; }
 pcc_chk() {
   st=$($UI state 2>&1); echo "S $st"; echo "C $($B head -n 1 /proc/stat)"
   case "$st" in *'"screen_on":true'*) ;; *) echo "@@END"; return ;; esac
@@ -355,6 +369,124 @@ class Bus:
                     self.subs.discard(q)
 
 
+# ------------------------------------------------------------------ backups
+
+class BackupRunner:
+    """Runs Hub and 950 backups: on schedule, after the remote changed, and when asked. One at a time."""
+
+    def __init__(self, ctl, root, token_path, remote_argv):
+        self.ctl, self.store, self.token_path = ctl, backups.Store(root), token_path
+        self.remote_argv = remote_argv          # callable: SSH argv without the remote command
+        self.lock = threading.Lock()
+        self.busy = {"hub": None, "950": None}  # what's running, for the window
+        self.error = {"hub": None, "950": None}
+        self.tried = {"hub": 0.0, "950": 0.0}   # last automatic try, so a failing one waits an hour
+        self.checked = {"hub": None, "950": None}   # last automatic check that found nothing to save
+        self.remote_changed = False
+        self.sim = False
+        self.poke = threading.Event()
+        self.stop = threading.Event()
+        ctl.on_remote_change = self.remote_change
+        hub = self.store.list("hub")
+        ctl.set_hub_digest(hub[0].get("digest") if hub else None)
+
+    # what the window sees; the token itself never leaves this process
+    def view(self):
+        st = self.ctl.settings
+        last950 = self.store.list("950")
+        return {"root": str(self.store.root),
+                "hub": {"address": st.get("hub_address", ""), "token_set": self.token_path.exists(),
+                        "schedule": st.get("backup_hub"), "keep": backups.KEEP_AUTO["hub"], "busy": self.busy["hub"],
+                        "error": self.error["hub"], "list": self.store.list("hub")[:40]},
+                "950": {"schedule": st.get("backup_950"), "size": st.get("backup_950_size"), "keep": backups.KEEP_AUTO["950"],
+                        "sizes": backups.REMOTE_LABEL, "busy": self.busy["950"], "error": self.error["950"],
+                        "connected": self.ctl.connected, "changed": self.remote_changed, "list": last950[:40]}}
+
+    def publish(self):
+        self.ctl.bus.publish("backups", self.view())
+
+    def remote_change(self, info, changed_now):
+        last = self.store.list("950")
+        ref = next((m for m in last if m.get("ui_md5")), None)
+        self.remote_changed = bool(ref) and (ref.get("ui_md5") != info.get("ui_md5") or ref.get("conf_md5") != info.get("conf_md5"))
+        if self.remote_changed:
+            self.poke.set()
+
+    def set_token(self, token):
+        token = (token or "").strip()
+        if not re.fullmatch(r"(pat|hht)_[A-Za-z0-9]{8,128}", token):
+            raise ValueError("that doesn't look like a Hub access token (pat_ followed by letters and digits)")
+        backups.save_token(self.token_path, token)
+        self.error["hub"] = None
+        self.ctl.log("info", "Hub access token saved (encrypted for this Windows user)")
+        self.publish()
+
+    def forget_token(self):
+        self.token_path.unlink(missing_ok=True)
+        self.ctl.log("info", "Hub access token forgotten")
+        self.publish()
+
+    def run(self, source, kind, name=""):
+        """One backup now (in this thread). Returns the result dict or raises."""
+        with self.lock:
+            self.busy[source] = "backing up…"
+            self.publish()
+            try:
+                if source == "hub":
+                    address = self.ctl.settings.get("hub_address")
+                    token = backups.load_token(self.token_path) if self.token_path.exists() else None
+                    if not address or not token:
+                        raise backups.HubError("set the Hub's address and an access token first")
+                    res = backups.backup_hub(self.store, address, token, kind, name)
+                    self.ctl.set_hub_digest(res.get("digest"))
+                else:
+                    if not self.ctl.connected:
+                        raise RuntimeError("the 950 isn't connected")
+                    info = dict(self.ctl.remote_info)
+                    res = backups.backup_remote(self.store, self.remote_argv(), self.ctl.settings.get("backup_950_size", "most"),
+                                                kind, name, info, self.stop)
+                    self.remote_changed = False
+                self.error[source] = None
+                if res.get("skipped"):
+                    self.ctl.log("info", f"Hub backup skipped: {res['why']}")
+                else:
+                    m = res["saved"]
+                    what = f"{m['bytes'] // 1024} KB" + (f", changed: {', '.join(m['changed'])}" if m.get("changed") else "")
+                    self.ctl.log("info", f"{'Hub' if source == 'hub' else '950'} backup saved ({kind}): {m['file']} · {what}"
+                                         + (f"; removed {len(res['removed'])} old" if res.get("removed") else ""))
+                return res
+            except Exception as exc:
+                self.error[source] = str(exc)
+                self.ctl.log("warn", f"{'Hub' if source == 'hub' else '950'} backup failed: {exc}")
+                raise
+            finally:
+                self.busy[source] = None
+                self.publish()
+
+    def loop(self):
+        self.stop.wait(20)   # let the bridge connect first
+        while not self.stop.is_set():
+            now = time.time()
+            for source in ("hub", "950"):
+                sched = self.ctl.settings.get("backup_hub" if source == "hub" else "backup_950")
+                autos = [m for m in self.store.list(source) if m.get("kind") == "auto"]
+                last = max([t for t in (autos[0]["when"] if autos else None, self.checked[source]) if t is not None], default=None)
+                want = backups.due(sched, last, now) or (source == "950" and sched == "weekly+changes" and self.remote_changed)
+                if source == "950" and (not self.ctl.connected or self.ctl.map_running or self.ctl.in_gesture.is_set()):
+                    want = False
+                if source == "hub" and not (self.ctl.settings.get("hub_address") and self.token_path.exists()):
+                    want = False
+                if want and now - self.tried[source] > 3600:
+                    self.tried[source] = now
+                    try:
+                        if self.run(source, "auto").get("skipped"):
+                            self.checked[source] = now
+                    except Exception:
+                        pass
+            self.poke.wait(300)
+            self.poke.clear()
+
+
 # ------------------------------------------------------------------ the controller
 
 class Controller:
@@ -399,6 +531,15 @@ class Controller:
         self.pred_id = 0
         self.learn_from = None  # (page key, action) waiting for the page it leads to
         self.awaiting_settle = False   # an action ran; the next settled page answers it
+        self.remote_info = {}   # ui_md5, conf_md5 and the theme settings, from the remote
+        self.theme = ""         # the theme the remote shows now: the screen map keeps one set of pages per theme
+        self.conf_at = 0.0
+        self.hub_digest = None  # the Hub's settings as of the last Hub backup (a hash)
+        self.settled_evt = threading.Event()
+        self.map_running = False
+        self.map_stop = threading.Event()
+        self.remap_later = None  # the reasons the user put off with Later
+        self.on_remote_change = None   # called when remote_ui or its settings file changed (for 950 backups)
         self.learned = None     # (page key, frame hash) last filed, so an unchanged page isn't rewritten
 
     # ---------------- logging and publishing
@@ -418,7 +559,7 @@ class Controller:
         return {"status": self.status, "hello": self.hello, "settings": self.settings, "rf": self.rf,
                 "keep_awake": self.keep_awake, "input_on": self.input_on, "state": self.state,
                 "frame": dict(self.frame_meta, seq=self.frame_seq) if self.frame else None,
-                "map": self.map.counts() if self.map else None,
+                "map": {k: v for k, v in self.map_status().items() if k != "pages_list"} if self.map else None,
                 "destinations": list(DESTINATIONS), "keys": KEYS, "possibly_local": sorted(POSSIBLY_LOCAL)}
 
     def save_settings(self):
@@ -435,6 +576,12 @@ class Controller:
         while not self.stop.is_set():
             if self.connected:
                 self.stop.wait(1.0)
+                if (self.status == "online" and time.monotonic() - self.conf_at > 300 and not self.in_gesture.is_set()
+                        and not self.moving and self.scr):
+                    try:
+                        self.check_conf()
+                    except (ChannelError, OSError) as exc:
+                        self.log("warn", f"couldn't check the remote's settings: {exc}")
                 continue
             # Until Windows gives the USB adapter its address there is nothing to connect to:
             # look twice a second (a local check, no traffic to the remote) and go the moment it's there.
@@ -504,6 +651,8 @@ class Controller:
                     hello[k] = v
         self.hello = hello
         self.connected = True
+        self.update_remote_info(hello)
+        self.conf_at = time.monotonic()
         self.log("info", f"connected in {1000 * (time.monotonic() - t0):.0f} ms: remote_ui PID {hello.get('ui_pid') or '?'}, "
                          f"helper {hello.get('version') or 'missing'}, stride {hello.get('stride')}")
         if hello.get("version") != HELPER_VERSION:
@@ -678,6 +827,7 @@ class Controller:
             self.report_lag("(screen off) checked")
             self.learn_from = None
             self.end_prediction("screen off")
+            self.settled_evt.set()
             return
         if frame is None:
             if unchanged and not self.moving:
@@ -731,6 +881,9 @@ class Controller:
             if action is None:
                 return
             try:
+                if action.get("kind") == "map":
+                    self.map_ui(action.get("keys"))
+                    continue
                 self.perform(action)
             except ChannelError as exc:
                 self.receipt(action, "error", f"link lost: {exc}", None, None)
@@ -784,6 +937,135 @@ class Controller:
             self.poke.set()
 
     # ---------------- the screen map and predicted screens
+    def pkey(self, st):
+        """The screen map's name for the page in this state, with the theme it's drawn in."""
+        key = screen_map.page_key(st)
+        return f"{self.theme or 'theme'}|{key}" if key else None
+
+    @staticmethod
+    def theme_now(info, hour=None):
+        """The theme the remote shows, from its settings: the day or night theme when the schedule is on."""
+        if info.get("theme_auto") == "1":
+            hour = time.localtime().tm_hour if hour is None else hour
+            try:
+                a, b = int(info.get("night_start") or 22), int(info.get("night_end") or 7)
+            except ValueError:
+                a, b = 22, 7
+            night = (a <= hour or hour < b) if a > b else (a <= hour < b)
+            return (info.get("theme_night") if night else info.get("theme_day")) or "auto"
+        return info.get("theme") or "theme"
+
+    def update_remote_info(self, info):
+        """New facts about the remote (on connect, and every few minutes): software, settings file, theme."""
+        info = {k: v for k, v in info.items() if k in ("ui_md5", "conf_md5", "theme", "theme_auto", "theme_day",
+                                                       "theme_night", "night_start", "night_end")}
+        if not info.get("ui_md5"):
+            return
+        old, self.remote_info = self.remote_info, info
+        theme = self.theme_now(info)
+        if theme != self.theme:
+            if self.theme:
+                self.log("info", f"the remote's theme is now {theme}")
+            self.theme = theme
+        changed = [k for k in ("ui_md5", "conf_md5") if old.get(k) and old.get(k) != info.get(k)]
+        if changed:
+            self.log("info", "remote " + " and ".join({"ui_md5": "remote_ui", "conf_md5": "settings file"}[k] for k in changed) + " changed")
+        if self.on_remote_change:
+            self.on_remote_change(info, bool(changed))
+        self.publish_map()
+
+    def check_conf(self):
+        """Ask the remote which remote_ui and theme it has (two small checksums; nothing is written)."""
+        self.conf_at = time.monotonic()
+        with self.scr.lock:
+            self.scr.send("pcc_conf")
+            lines, _ = self.scr.lines_until("@@END", time.monotonic() + 10)
+        for line in lines:
+            if line.startswith("CONF "):
+                self.update_remote_info(dict(w.partition("=")[::2] for w in line[5:].split()))
+
+    def map_status(self):
+        """What the window needs about the screen map: counts, pages for this theme, and why it may be out of date."""
+        pages = self.map.pages() if self.map else []
+        ui, hub = self.remote_info.get("ui_md5"), self.hub_digest
+        prefix = f"{self.theme or 'theme'}|"
+        mine, stale_ui, stale_hub, olds = [], 0, 0, set()
+        for p in pages:
+            if not p["key"].startswith(prefix):
+                continue
+            why = None
+            if ui and p.get("ui") and p["ui"] != ui:
+                why, stale_ui = "remote_ui changed", stale_ui + 1
+                olds.add(p["ui"][:8])
+            elif hub and p.get("hub") and p["hub"] != hub and screen_map.view_of(p["key"]) in screen_map.HUB_VIEWS:
+                why, stale_hub = "Hub settings changed", stale_hub + 1
+            mine.append({"key": p["key"], "label": p["label"], "seen": p["seen"], "stale": why,
+                         "route": bool(self.map.route_to(p["key"]))})
+        reasons = []
+        if stale_ui:
+            reasons.append(f"A different remote_ui is installed ({', '.join(sorted(olds))} → {ui[:8]}): "
+                           f"{stale_ui} stored page{'s' if stale_ui != 1 else ''} need checking.")
+        if stale_hub:
+            reasons.append(f"The Hub's activities or devices changed: {stale_hub} page{'s' if stale_hub != 1 else ''} may show old lists.")
+        if pages and not mine and self.theme:
+            reasons.append(f"The remote's theme is now {self.theme}, and no pages are mapped for it yet "
+                           f"({len(pages)} for other themes).")
+        counts = self.map.counts() if self.map else {"pages": 0, "moves": 0}
+        return dict(counts, theme=self.theme, theme_pages=len(mine), stale=stale_ui + stale_hub, pages_list=mine,
+                    reasons=reasons, later=self.remap_later == reasons and bool(reasons),
+                    running=self.map_running, destinations=len(MAP_STEPS))
+
+    def publish_map(self):
+        if self.map:
+            st = self.map_status()
+            st.pop("pages_list")
+            self.bus.publish("map", st)
+
+    def set_hub_digest(self, digest):
+        if digest and digest != self.hub_digest:
+            self.hub_digest = digest
+            self.publish_map()
+
+    # ---------------- Map the UI: visit every screen with jumps and home swipes; never taps
+    def map_ui(self, keys=None):
+        """Visit screens so the map has each page. Only Go-to jumps and sideways swipes on the home pages."""
+        self.map_running = True
+        self.map_stop.clear()
+        steps = []
+        if keys:
+            for key in keys:
+                route = self.map.route_to(key)
+                if route:
+                    steps.append(("go", route[0]))
+        else:
+            steps = [("go", d) for d in MAP_STEPS] + [("go", "activities")] + [("swipe", "left")] * 4 + [("swipe", "right")] * 4
+        n, t0, done = len(steps), time.monotonic(), 0
+        self.log("info", f"mapping the UI: {n} step{'s' if n != 1 else ''} (jumps and home swipes only; no taps)")
+        try:
+            if self.state and not self.state.get("screen_on"):
+                self.perform({"kind": "wake", "quiet": True})
+                self.settled_evt.wait(3)
+            for i, (kind, arg) in enumerate(steps):
+                if self.map_stop.is_set() or not self.connected:
+                    break
+                eta = round((time.monotonic() - t0) / i * (n - i)) if i else None
+                label = arg.replace("-", " ") if kind == "go" else f"swipe {arg}"
+                self.bus.publish("map_progress", {"running": True, "i": i + 1, "n": n, "label": label, "eta_s": eta})
+                action = ({"kind": "go", "dest": arg, "quiet_map": True} if kind == "go" else
+                          {"kind": "path", "fling": True, "quiet_map": True,
+                           "points": [[200, 200], [150, 200, 40], [90, 200, 40], [50, 200, 30]] if arg == "left" else
+                                     [[40, 200], [90, 200, 40], [150, 200, 40], [190, 200, 30]]})
+                self.settled_evt.clear()
+                self.perform(action)
+                self.settled_evt.wait(6)
+                done += 1
+        finally:
+            self.map_running = False
+            stopped = self.map_stop.is_set()
+            self.bus.publish("map_progress", {"running": False, "i": done, "n": n, "stopped": stopped})
+            self.log("info", f"mapping {'stopped' if stopped else 'done'}: {done} of {n} steps in {time.monotonic() - t0:.0f} s")
+            self.remap_later = None
+            self.publish_map()
     def start_prediction(self, action):
         """Show what this action led to last time, or that the window is waiting, before it runs."""
         self.learn_from = None
@@ -793,9 +1075,11 @@ class Controller:
         fresh = (self.state if self.state and not self.moving and time.monotonic() - self.state_at < 3 else None)
         if fresh is None and sig:
             fresh = self.fresh_state()   # one short question (about 15 ms) so the move can be learned
-        src = screen_map.page_key(fresh)
+        src = self.pkey(fresh)
         if sig and src:
             self.learn_from = (src, sig)
+        if action.get("quiet_map"):
+            return   # Map the UI: learn, but don't flash guesses
         if self.settings.get("predict") == "off" or not sig:
             return
         hit = self.map.predict(src, sig) if self.map else None
@@ -805,6 +1089,10 @@ class Controller:
         self.pred_id += 1
         if hit:
             key, label, page = hit
+            row = next((p for p in self.map.pages() if p["key"] == key), {})
+            if (row.get("ui") and self.remote_info.get("ui_md5") and row["ui"] != self.remote_info["ui_md5"]) or \
+               (row.get("hub") and self.hub_digest and row["hub"] != self.hub_digest and screen_map.view_of(key) in screen_map.HUB_VIEWS):
+                label += " (may be out of date)"
             self.pred = {"id": self.pred_id, "key": key, "label": label, "t": time.monotonic(),
                          "frame": screen_map.with_fresh_status(page, self.frame)}
             self.bus.publish("predict", {"id": self.pred_id, "kind": "map", "label": label})
@@ -819,14 +1107,14 @@ class Controller:
         """The picture a sideways swipe led to last time from the current page, or None."""
         if direction not in ("left", "right") or not self.map:
             return None
-        hit = self.map.predict(screen_map.page_key(self.state), f"swipe:{direction}", count=False)
+        hit = self.map.predict(self.pkey(self.state), f"swipe:{direction}", count=False)
         return screen_map.with_fresh_status(hit[2], self.frame) if hit else None
 
     def end_prediction(self, label, cancelled=False):
         pred, self.pred = self.pred, None
         if not pred:
             return
-        key = screen_map.page_key(self.state)
+        key = self.pkey(self.state)
         self.bus.publish("predict_end", {
             "id": pred["id"], "ms": round(1000 * (time.monotonic() - pred["t"])), "label": label,
             "cancelled": cancelled, "matched": (pred["key"] == key) if pred["key"] and not cancelled else None})
@@ -834,12 +1122,12 @@ class Controller:
     def page_settled(self):
         """The remote is resting on a page with an exact picture: file it, the move that led here, end any prediction."""
         st = self.state
-        key = screen_map.page_key(st)
+        key = self.pkey(st)
         label = screen_map.page_label(st) if st else None
         if self.map and key and self.frame and self.learned != (key, self.frame_hash):
-            self.map.learn_page(key, label, self.frame)
+            self.map.learn_page(key, label, self.frame, self.remote_info.get("ui_md5"), self.hub_digest)
             self.learned = (key, self.frame_hash)
-            self.bus.publish("map", self.map.counts())
+            self.publish_map()
         if self.map and self.learn_from and key:
             self.map.learn_move(*self.learn_from, key)
         self.learn_from = None
@@ -849,6 +1137,7 @@ class Controller:
             # No guess of the bridge's own, but the window may be showing a drag preview.
             self.bus.publish("predict_end", {"id": 0, "ms": None, "label": label, "cancelled": False, "matched": None})
         self.awaiting_settle = False
+        self.settled_evt.set()
 
     def report_lag(self, how):
         """Log once per gesture: when the remote answered, and when the window showed the result."""
@@ -959,6 +1248,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     ctl: Controller = None
     gh: "github_watch.Watcher" = None
     token = ""
+    backups = None
     port = 0
 
     def log_message(self, fmt, *args):
@@ -1011,6 +1301,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not pred or not pred.get("frame") or str(pred["id"]) != query.get("id", [""])[0]:
                 return self._send(404, {"error": "no such prediction"})
             return self._send(200, pred["frame"], "application/octet-stream")
+        if url.path == "/api/backups":
+            if not self._token_ok(query):
+                return self._send(403, {"error": "token"})
+            return self._send(200, self.backups.view() if self.backups else {})
+        if url.path == "/api/map":
+            if not self._token_ok(query):
+                return self._send(403, {"error": "token"})
+            return self._send(200, self.ctl.map_status() if self.ctl.map else {})
         if url.path == "/api/snapshot":
             if not self._token_ok(query):
                 return self._send(403, {"error": "token"})
@@ -1057,6 +1355,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         finally:
             self.ctl.bus.unsubscribe(q)
 
+    @staticmethod
+    def _quiet(fn, *args):
+        try:
+            fn(*args)
+        except Exception:
+            pass   # already logged and shown in the Backups tab
+
     def do_POST(self):
         if not self._host_ok() or not self._token_ok({}):
             return self._send(403, {"error": "forbidden"})
@@ -1068,6 +1373,50 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         ctl = self.ctl
         try:
+            if path.startswith("/api/backups/") and self.backups:
+                b, op = self.backups, path.rsplit("/", 1)[1]
+                source = body.get("source")
+                if op in ("run", "delete", "open") and source not in ("hub", "950"):
+                    raise ValueError("source is hub or 950")
+                if op == "run":
+                    if b.busy[source]:
+                        raise PermissionError("a backup of that is already running")
+                    threading.Thread(target=lambda: self._quiet(b.run, source, "manual", str(body.get("name") or "")),
+                                     daemon=True).start()
+                    return self._send(202, {"started": True})
+                if op == "delete":
+                    b.store.delete(source, str(body.get("id") or ""))
+                    b.publish()
+                    return self._send(200, {"ok": True})
+                if op == "open":
+                    os.startfile(str(b.store.folder(source)))
+                    return self._send(200, {"ok": True})
+                if op == "token":
+                    if body.get("forget"):
+                        b.forget_token()
+                    else:
+                        b.set_token(str(body.get("token") or ""))
+                    return self._send(200, {"ok": True})
+                raise ValueError("unknown backup action")
+            if path == "/api/map/run":
+                keys = body.get("keys")
+                if keys is not None and not (isinstance(keys, list) and all(isinstance(k, str) for k in keys)):
+                    raise ValueError("keys is a list of page names")
+                if ctl.map_running:
+                    raise PermissionError("already mapping")
+                ctl.actions.put_nowait({"kind": "map", "keys": keys})
+                return self._send(202, {"queued": True})
+            if path == "/api/map/stop":
+                ctl.map_stop.set()
+                return self._send(200, {"ok": True})
+            if path == "/api/map/later":
+                ctl.remap_later = ctl.map_status()["reasons"]
+                ctl.publish_map()
+                return self._send(200, {"ok": True})
+            if path == "/api/map/forget":
+                ctl.map.forget()
+                ctl.publish_map()
+                return self._send(200, {"ok": True})
             if path == "/api/act":
                 ctl.submit(body)
                 return self._send(202, {"queued": True})
@@ -1084,10 +1433,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         ctl.visible = bool(v)
                         if ctl.visible:
                             ctl.poke.set()
+                    elif k == "backup_root" and isinstance(v, str):
+                        v = v.strip()
+                        if v and not (os.path.isabs(v) and os.path.isdir(os.path.dirname(v.rstrip("\\/")) or v)):
+                            raise ValueError("the backup folder must be a full path whose parent folder exists")
+                        ctl.settings[k] = v
+                        ctl.save_settings()
+                        if self.backups and not self.backups.sim:
+                            self.backups.store = backups.Store(v or backups.DEFAULT_ROOT)
+                            self.backups.publish()
+                    elif k == "hub_address" and isinstance(v, str):
+                        v = v.strip().rstrip("/")
+                        if v and not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:\d{1,5})?", v):
+                            raise ValueError("the Hub address looks like http://192.168.1.10:8089")
+                        ctl.settings[k] = v
+                        ctl.save_settings()
+                        if self.backups:
+                            self.backups.publish()
                     elif k in DEFAULT_SETTINGS and isinstance(v, str):
                         allowed = {"body": ("gloss", "flat"), "buttons": ("shaded", "flat"),
                                    "moving": tuple(MOVING_FRAME_INTERVAL), "idle": tuple(IDLE_INTERVAL),
-                                   "github": tuple(github_watch.INTERVALS), "predict": PREDICT, "trail": ("on", "off")}[k]
+                                   "github": tuple(github_watch.INTERVALS), "predict": PREDICT, "trail": ("on", "off"),
+                                   "backup_hub": backups.SCHEDULES["hub"], "backup_950": backups.SCHEDULES["950"],
+                                   "backup_950_size": tuple(backups.REMOTE_SETS)}[k]
                         if v not in allowed:
                             raise ValueError(f"{k} must be one of {allowed}")
                         ctl.settings[k] = v
@@ -1261,11 +1629,20 @@ def main(argv=None):
     else:
         def argv_factory():
             return list(SSH)
+    if args.sim:   # the simulator keeps its own settings, so trying things never changes the real ones
+        globals()["SETTINGS_FILE"] = HERE / "settings-sim.json"
     bus = Bus()
     screens = screen_map.ScreenMap(HERE / ("screen-map-sim.sqlite" if args.sim else "screen-map.sqlite"))
     ctl = Controller(argv_factory, bus, screens)
     if args.sim:
         ctl.pc_ip = None
+    token_path = HERE / ("hub-token-sim.bin" if args.sim else "hub-token.bin")
+    root = Path(os.environ.get("PCC_BACKUP_ROOT") or (HERE / "sim-backups" if args.sim else
+                                                      (ctl.settings.get("backup_root") or backups.DEFAULT_ROOT)))
+    Handler.backups = BackupRunner(ctl, root, token_path,
+                                   (lambda: [sys.executable, "-u", str(HERE / "sim950.py")]) if args.sim else (lambda: list(SSH[:-1])))
+    Handler.backups.sim = args.sim
+    threading.Thread(target=Handler.backups.loop, daemon=True).start()
     Handler.ctl = ctl
     Handler.token = secrets.token_urlsafe(24)
     server = None
@@ -1299,6 +1676,8 @@ def main(argv=None):
     except KeyboardInterrupt:
         pass
     ctl.stop.set()
+    Handler.backups.stop.set()
+    Handler.backups.poke.set()
     if Handler.gh:
         Handler.gh.stop.set()
         Handler.gh.poke.set()
