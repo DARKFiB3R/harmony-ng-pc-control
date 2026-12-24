@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>950 PC Control</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main class="stage">
+  <section class="remote" id="remote" aria-label="Harmony Elite 950"></section>
+  <section class="console" aria-label="Debug console">
+    <div class="banner" id="banner"><b id="banner-title">Connecting…</b><span id="banner-detail"></span></div>
+
+    <nav class="tabs" role="tablist">
+      <button role="tab" id="tab-btn-remote" data-tab="remote" aria-selected="true">Remote</button>
+      <button role="tab" id="tab-btn-github" data-tab="github" aria-selected="false">GitHub <span class="count" id="gh-count" hidden></span></button>
+    </nav>
+
+    <div class="tab-body" id="tab-remote">
+    <div class="meters">
+      <div class="meter"><span>Link</span><b id="m-link">–</b><svg viewBox="0 0 100 22" preserveAspectRatio="none"><polyline id="s-link" fill="none" stroke="#7fd6ff" stroke-width="1.5"/></svg></div>
+      <div class="meter"><span>950 CPU</span><b id="m-cpu">–</b><svg viewBox="0 0 100 22" preserveAspectRatio="none"><polyline id="s-cpu" fill="none" stroke="#e23a3a" stroke-width="1.5"/></svg></div>
+      <div class="meter"><span>Screen</span><b id="m-screen">–</b><span id="m-screen-sub">&nbsp;</span></div>
+      <div class="meter"><span>Last frame</span><b id="m-frame">–</b><span id="m-frame-sub">&nbsp;</span></div>
+    </div>
+
+    <div class="panel">
+      <h3>Control <span id="view-now"></span></h3>
+      <div class="btns">
+        <button class="btn primary" id="sw-input" aria-pressed="true">PC control <i class="sw"></i></button>
+        <button class="btn" id="sw-rf" aria-pressed="false">RF keys <i class="sw amb"></i></button>
+        <button class="btn" id="sw-awake" aria-pressed="false">Keep awake <i class="sw"></i></button>
+        <button class="btn" id="b-wake">Wake</button>
+        <button class="btn" id="b-reconnect">Reconnect</button>
+      </div>
+      <div class="row2"><label for="go">Go to</label>
+        <select id="go"></select>
+        <input id="go-index" type="number" min="0" max="65535" value="0" title="Device number, counting from 0" hidden>
+        <button class="btn" id="b-go">Go</button>
+        <span class="hint">opens the screen directly, no taps</span></div>
+      <div class="row2"><label>While moving</label>
+        <span class="seg" data-setting="moving"><button data-v="settled">Settled only</button><button data-v="2fps">2 fps</button><button data-v="5fps">5 fps</button></span>
+        <span class="hint">the settled frame is always exact</span></div>
+      <div class="row2"><label>Outside changes</label>
+        <span class="seg" data-setting="idle"><button data-v="2s">Check every 2 s</button><button data-v="10s">10 s</button><button data-v="off">Off</button></span>
+        <span class="hint">clock, syncs, a real finger</span></div>
+      <div class="row2"><label>Body</label>
+        <span class="seg" data-setting="body"><button data-v="gloss">Gloss</button><button data-v="flat">Flat</button></span>
+        <label class="inline">Buttons</label>
+        <span class="seg" data-setting="buttons"><button data-v="shaded">Shaded</button><button data-v="flat">Flat</button></span></div>
+    </div>
+
+    <div class="panel">
+      <h3>Gestures <span>receipts from remote_ui</span></h3>
+      <table>
+        <thead><tr><th>#</th><th>what</th><th>where</th><th>ms</th><th>ack</th><th>view after</th><th>receipt</th></tr></thead>
+        <tbody id="gestures"></tbody>
+      </table>
+    </div>
+
+    <div class="panel grow">
+      <h3>Log <span><button class="link" id="b-uilog">Show remote_ui log</button> · <button class="link" id="b-clear">Clear</button></span></h3>
+      <div class="log" id="log"></div>
+    </div>
+
+    <div class="panel">
+      <h3>Tools</h3>
+      <div class="btns">
+        <button class="btn" id="b-shot">◉ Save screenshot</button>
+        <button class="btn" id="b-copy">⧉ Copy screenshot</button>
+        <button class="btn" id="b-refresh">↻ Refresh screen</button>
+      </div>
+      <p class="keys-help">Mouse on the screen: click = tap, hold = long press, drag or flick = swipe (sent when you let go), wheel = scroll.
+        Keys (on this tab): <kbd>A</kbd> Activities, <kbd>D</kbd> Devices, <kbd>W</kbd> wake; with RF keys on, arrows = D-pad, <kbd>Enter</kbd> OK, <kbd>Esc</kbd> Exit, <kbd>M</kbd> Menu.</p>
+    </div>
+    </div>
+
+    <div class="tab-body" id="tab-github" hidden>
+      <div class="gh-head">
+        <div class="gh-who" id="gh-who">GitHub: starting…</div>
+        <div class="btns">
+          <button class="btn" id="gh-check">↻ Check now</button>
+          <span class="seg" data-setting="github"><button data-v="1m">Every 1 min</button><button data-v="5m">5 min</button><button data-v="off">Off</button></span>
+          <button class="btn" id="gh-alerts" aria-pressed="false">Desktop alerts <i class="sw"></i></button>
+        </div>
+      </div>
+      <div class="gh-error" id="gh-error" hidden></div>
+      <nav class="subtabs" id="gh-tabs">
+        <button data-sub="you" aria-selected="true">For you</button>
+        <button data-sub="timeline">Timeline</button>
+        <button data-sub="triage">Triage</button>
+        <button data-sub="overlaps">Overlaps</button>
+        <button data-sub="release">Release</button>
+        <button data-sub="hardware">Hardware tests</button>
+        <button data-sub="issues">Issues</button>
+      </nav>
+      <div class="gh-body" id="gh-body"><p class="dimc">Waiting for the first check…</p></div>
+    </div>
+  </section>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

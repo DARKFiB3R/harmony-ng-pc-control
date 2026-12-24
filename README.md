@@ -1,0 +1,96 @@
+# 950 PC Control
+
+This is a desktop window for the Harmony Elite 950, allowing you to easily see the remote's exact screen on your PC and drive it with your mouse and keyboard over the USB cable.
+
+The window is your HArmony-NX remote (Gloss or Flat body, Shaded or Flat buttons), with the 950's live screen in its LCD at real size (240×320), and a debug console beside it. The console has two tabs: **Remote** (the controls below) and **GitHub** (harmony-ng PRs, CI, reviews and releases, with alerts; see [The GitHub tab](#the-github-tab)).
+
+## What you need
+
+- **The remote:** Harmony-NG `remote_ui` with the input automation service (`handset/main-port` `6c18593f` or later), and its helper installed: in `tools/remote_automation`, run `python 950ui.py install`. The helper lives in `/tmp`, so a reboot of the remote removes it; the window tells you when it's missing.
+- **The PC** the 950 is plugged into by USB:
+  - Python 3.13 or later. No pip packages.
+  - The OpenSSH client (built into Windows 10 and 11).
+  - The USB Ethernet adapter at `192.168.2.2/24`, and root SSH to the 950 with `~/.ssh/harmony_owner_ed25519` and the pinned `~/.ssh/harmony_ng_known_hosts` (the same set-up `950ui.py` uses).
+  - Edge or Chrome for the window (it falls back to your default browser).
+  - For the GitHub tab: the GitHub CLI (`gh`), signed in as DARKFiB3R. Other signed-in accounts are fine; the tab always asks gh for DARKFiB3R's token by name.
+
+## Running it
+
+Double-click **`PC Control.cmd`**, or:
+
+```powershell
+py -3.13 pc_control.py
+```
+
+Closing the window stops the app. To try it without the remote, use a simulated 950:
+
+```powershell
+py -3.13 pc_control.py --sim
+```
+
+## Using it
+
+- **On the screen:** click = tap, hold = long press, drag or flick = swipe, wheel = scroll. The remote acts when you let go; your drag keeps its timing, so a flick flies as far as it would under your finger.
+- **On the remote's keys:** click them. Activities and Devices (green edge) act on the remote. The rocker and home keys (amber edge) act on the remote in Settings and Pairing. Every other key goes to the Hub over RF, so it's dimmed and refused until you turn **RF keys** on. RF keys are off every time the app starts.
+- **Keyboard** (while the Remote tab is showing): A = Activities, D = Devices, W = wake. With RF keys on: arrows = D-pad, Enter = OK, Esc = Exit, M = Menu.
+- **Go to** opens one of 21 screens directly, without tapping through.
+- If the remote's screen has gone dark, a click on it only wakes the remote. Click again to act. That way you never touch a screen you can't see.
+
+## What the console shows
+
+- **Link:** time for a state request there and back.
+- **950 CPU:** the remote's CPU load, including what this app costs it.
+- **Screen:** live or off, and whether it's settled or moving.
+- **Last frame:** compressed size, fetch time, age, and whether its hash matched.
+- **Gestures:** the receipt `remote_ui` returned for each action: status, frames, the view afterwards and mismatches.
+- **Log:** this app's log. *Show remote_ui log* adds the last 40 lines of the remote's own log.
+
+**Settings** (saved in `settings.json`, except RF keys):
+- **While moving:** how often frames come while the screen animates: *Settled only*, *2 fps* or *5 fps*. The settled frame is always fetched.
+- **Outside changes:** how often the app looks for changes nobody at the PC made, such as the clock, a Hub sync or a real finger: every *2 s*, *10 s* or *Off*. A look costs the remote one hash of the screen (about 10–20 ms of its CPU); a frame is sent only if the screen changed.
+- **Body** and **Buttons** change the remote's look.
+
+**Tools:** *Save screenshot* writes the current frame to `shots/` as a PNG, *Copy screenshot* puts it on the clipboard, and *Refresh screen* fetches a fresh frame.
+
+## The GitHub tab
+
+The GitHub tab watches [Harmony-NG/harmony-ng](https://github.com/Harmony-NG/harmony-ng) (it moved there from `iranl/harmony-ng`) and your fork, and tells you when something worth your attention happens. It only reads: it never comments, labels, approves or merges, and its links open in your normal browser.
+
+**Whose view it is.** It reads as DARKFiB3R, whichever gh account is active, and checks that the token belongs to DARKFiB3R before using it. If DARKFiB3R isn't signed in to gh, the tab says so instead of using another account. Public data (PRs, CI, releases) would look the same to any account; notifications, mentions, review requests and "your PRs" are DARKFiB3R's.
+
+**When it checks.** Every minute, every 5 minutes or never (*Check now* any time), while the window is open, minimised included. Every request is conditional, and GitHub doesn't count an unchanged answer against the hourly limit: a check where nothing changed takes about 6–8 s in the background and costs nothing. The first check on a new PC reads every open PR's files and reviews (about 130 requests, 20–30 s).
+
+**What's kept.** `github.sqlite` next to the app holds the history of events, your PR history, a daily count, hardware-test notes and the request cache. Changes made while the window was closed show up the next time it opens.
+
+**Sub-tabs:**
+- **For you:** your totals (open PRs, how many wait on you or on a reviewer, merged in 7 / 30 days and in all, median wait for a first review and median time to merge), the alerts you haven't opened, your open PRs and your PR history.
+- **Timeline:** every event, newest first. Filter to *Alerts*, *Alerts and notices* or *Everything*.
+- **Triage:** the maintainer's view. Repo totals (open PRs, opened and merged in 7 / 30 days, median time to merge, conflicts, PRs failing CI, CI runs awaiting approval, issues opened and closed) and the open PRs in columns: waiting on the maintainer, waiting on the author, needs a hardware test, ready to merge, blocked, the maintainer's own, drafts. Columns follow the repo's labels first, then reviews, conflicts and CI.
+- **Overlaps:** files changed by two or more open PRs, most-shared first. Whoever merges second will likely hit a conflict. Docs and translation files (which nearly every PR touches) are hidden by default.
+- **Release:** the latest release, how many PRs were merged since, main's CI, and draft release notes for everything merged since (grouped by label, else by the title's fix/feat/docs prefix). The notes credit people with links, not @mentions, so pasting them notifies nobody.
+- **Hardware tests:** open PRs that change 950 remote or Hub code, or carry *needs Hub test*. Installing a PR's build on a device stays a manual step, with your OK each time. Here you record what you tested (Pass, Fail or Note, on the 950 or the Hub), optionally with the remote's current screen saved to `shots/pr-<number>/`, and *Copy report* gives you text to paste into the PR yourself.
+- **Issues:** open issues with no reply yet, not labelled, waiting on the reporter, quiet for 14 days, and all of them.
+
+**What alerts you** (red; a Windows notification if *Desktop alerts* is on):
+- on your PRs: a review or comment from someone else, a label added or removed, CI failing, a new conflict with main, merged or closed;
+- you're mentioned, assigned or asked to review;
+- a new release.
+
+**Notices** (amber, in the timeline): CI passing on your PR, a conflict resolved, another PR starting to change files your PR changes, CI failing on main. Everything else (other people's PRs, pushes, label changes, new commits on main) is listed quietly.
+
+## How it works
+
+- `pc_control.py` is a local bridge (127.0.0.1 only, with a random per-run token). It opens two persistent SSH sessions to the 950:
+  - The **input** session runs one complete gesture or key press per `/tmp/ui_inject` call. The automation lease is held only while an action runs, so other tools (and Claude) can use the remote in between. A lost connection is never retried by replaying an action.
+  - The **screen** session asks for the UI state and an MD5 of the displayed framebuffer page. If the hash differs from the frame the window shows, the 950 sends the page through BusyBox `lzop -1`. The bridge decodes it (`lzo1x.py`, pure Python) and checks the hash.
+- Nothing is installed or written on the remote. Frames are read the same way `ui_inject shot` reads them, but without taking the lease or waking the screen.
+- The window is an Edge (or Chrome) app window in its own bare profile, `.edge-harmony-ng\` next to the app, named harmony-ng. Your own browser profiles are never used. Add-ons, sync and Edge's automatic sign-in (`--disable-features=msImplicitSignin`) are off, so no account is attached and no welcome pages or second window open. Delete the folder any time; it's recreated on the next start.
+- `web/` holds the window. `web/vendor/harmony-remote-ng/` is a copy of the card from [Harmony-NX](https://github.com/DARKFiB3R/harmony-nx) (formerly harmony-remote-ng) (MIT; see `SOURCE.txt` there).
+- `github_watch.py` is the GitHub watcher: conditional REST requests with the token from `gh auth token --user DARKFiB3R`, the rules that decide what's an alert, and `github.sqlite`. Start with `--no-github` to turn it off.
+- `sim950.py` is the simulated 950. `test_pc_control.py` holds the host tests: `py -3.13 -B test_pc_control.py`.
+
+## Limits
+
+- The remote moves when you let go, not while you drag. A live drag needs a streaming-contact operation in the automation service.
+- The window shows what the remote showed at the last check. Changes nobody at the PC made appear within the *Outside changes* interval.
+- Frames taken while the screen moves can be caught mid-change. They're marked *changed while read* and fetched again at once.

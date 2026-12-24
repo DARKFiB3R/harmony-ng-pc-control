@@ -1,0 +1,49 @@
+type: custom:harmony-remote-ng-card
+entity: remote.living_room
+activity_entity: select.living_room_harmony_hub_activity
+example_artwork: true
+console_url: http://harmony-hub.local:8089 # Use your hub web console address.
+status:
+  battery_entity: sensor.living_room_harmony_elite_battery
+  charging_entity: binary_sensor.living_room_harmony_elite_charging
+  # signal_entity: sensor.your_handset_signal # Optional sensor in dBm or percent.
+home_controls:
+  front_light: light.front_light
+  back_light: light.back_light
+  cover: cover.blind_safe
+  cover_stop_scene: scene.pause_blind
+stock:
+  entity: remote.bedroom
+  devices_order_helper: input_text.hr_bed_devs
+  activities_order_helper: input_text.hr_bed_acts
+  devices:
+    - VirginMedia DVR
+    - Xbox One
+    - HTPC
+    - LG Smart TV
+    - Fire TV Bedroom
+    - kodi Media Player
+    - Sony TV
+    - Denon AV Receiver
+    - Kinivo AV Switch
+    - Wii U
+  activities:
+    - name: Watch TV
+      device: VirginMedia DVR
+      back: Exit
+      select: Select
+      volume_device: Denon AV Receiver
+      dvr: true
+      favorites:
+        - {label: BBC One, digits: '101'}
+        - {label: BBC Two, digits: '102'}
+        - {label: ITV, digits: '103'}
+        - {label: Ch4, digits: '104'}
+        - {label: Ch5, digits: '105'}
+        - {label: BBC Three, digits: '107'}
+        - {label: BBC Four, digits: '108'}
+        - {label: ITV2, digits: '115'}
+        - {label: E4, digits: '135'}
+    - name: Watch Fire TV
+      device: Fire TV Bedroom
+      volume_device: Denon AV Receiver

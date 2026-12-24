@@ -1,0 +1,638 @@
+// 950 PC Control window: your Harmony remote art, with the 950's live screen in
+// its LCD and a debug console beside it. Talks only to the local bridge
+// (pc_control.py), which owns the SSH sessions to the remote.
+import './vendor/harmony-remote-ng/harmony-remote-ng-card.js';
+import { initGitHub, ghEvent } from './github.js';
+
+const TOKEN = new URLSearchParams(location.search).get('t') || '';
+const W = 240, H = 320, FRAME_MS = 12, MAX_SEGMENTS = 24, MAX_MS = 10000;
+const $ = (id) => document.getElementById(id);
+
+const ui = {
+  settings: { body: 'gloss', buttons: 'shaded', moving: '2fps', idle: '2s', github: '1m' },
+  rf: false, keepAwake: false, inputOn: true,
+  status: 'connecting', state: null, frameSeq: 0, screenOn: true,
+  link: [], cpu: [], lastFrame: null, destinations: [],
+};
+
+// ------------------------------------------------------------------ bridge calls
+async function post(path, body) {
+  const r = await fetch(path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-PCC-Token': TOKEN },
+    body: JSON.stringify(body || {}),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+
+function act(action) {
+  if (!ui.inputOn) { log('warn', 'PC control is off: turn it on to send input'); return; }
+  post('/api/act', action).catch((e) => log('warn', e.message));
+}
+
+function setSetting(key, value) {
+  post('/api/settings', { [key]: value }).catch((e) => log('error', e.message));
+}
+
+// ------------------------------------------------------------------ the remote card
+// Card controls -> 950 key codes (same names as 950ui.py).
+const KEYMAP = {
+  ev0: ['Power', 116], ev1: ['Menu', 139], ev2: ['Rewind', 168], ev3: ['Play', 207], ev4: ['Pause', 119],
+  ev5: ['Fast forward', 159], ev6: ['Record', 167], ev7: ['Stop', 128],
+  ev8: ['Volume +', 115], ev9: ['Volume −', 114], ev10: ['Channel +', 402], ev11: ['Channel −', 403],
+  ev13: ['Activities', 364], ev14: ['Devices', 102], ev15: ['Mute', 113], 'back-b': ['Exit', 174],
+  'dvr-b': ['DVR', 389], 'guide-b': ['Guide', 395], 'info-b': ['Info', 358],
+  'red-b': ['Red', 398], 'green-b': ['Green', 399], 'yellow-b': ['Yellow', 400], 'blue-b': ['Blue', 401],
+  'light-front-btn': ['Light 1', 148], 'light-back-btn': ['Light 2', 149], 'blind-btn': ['Plug 1', 202],
+  plug: ['Plug 2', 203], ev28: ['Rocker up', 78], ev29: ['Rocker down', 74],
+};
+const LOCAL_KEYS = new Set([364, 102]);
+const MAYBE_LOCAL = new Set([74, 78, 148, 149, 202, 203]);
+const NOT_ON_950 = /^ev(1[6-9]|2[0-7])$/; // the number pad: the 950 has none
+
+let card = null, screenCanvas = null, trailCanvas = null, overlay = null, badge = null;
+
+function keyIdOf(el) {
+  if (!el) return null;
+  if (el.dataset && el.dataset.evId) return el.dataset.evId;
+  if (el.id && KEYMAP[el.id]) return el.id;
+  if (el.classList && el.classList.contains('rb-placeholder') && el.innerHTML.includes('plug')) return 'plug';
+  return null;
+}
+
+async function waitFor(fn, ms) {
+  const end = performance.now() + ms;
+  for (;;) {
+    const v = fn();
+    if (v) return v;
+    if (performance.now() > end) return null;
+    await new Promise((r) => requestAnimationFrame(r));
+  }
+}
+
+let glossCss = null;
+async function buildCard() {
+  const host = $('remote');
+  host.dataset.body = ui.settings.body;
+  const c = document.createElement('harmony-remote-ng-card');
+  c.setConfig({ demo: true, demo_activity: 'SHIELD TV', button_style: ui.settings.buttons });
+  host.replaceChildren(c);
+  card = c;
+  const root = await waitFor(() => c.shadowRoot && c.shadowRoot.querySelector('.rm .screen') && c.shadowRoot, 4000);
+  if (!root || card !== c) return;
+
+  // Body: the card always carries the Gloss shell CSS after a marker; Flat drops it.
+  for (const el of root.querySelectorAll('style')) {
+    const i = el.textContent.indexOf('/* Gloss shell');
+    if (i >= 0) {
+      glossCss = glossCss || el.textContent;
+      if (ui.settings.body === 'flat') el.textContent = el.textContent.slice(0, i);
+    }
+  }
+  const st = document.createElement('style');
+  st.textContent = `
+    .rm-wrap { min-height: 0 !important; background: transparent !important; }
+    .rm { --remote-scale: 1 !important; }
+    :host { background: transparent !important; }
+    .screen { padding: 0 !important; background: #000 !important; border-color: #000 !important; overflow: hidden; }
+    .pc950 { position: relative; width: 100%; aspect-ratio: 3 / 4; touch-action: none; cursor: crosshair; user-select: none; }
+    .pc950 canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; }
+    .pc950 .off { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; text-align: center;
+                  background: #000; color: #8a8f9c; font: 600 11px/1.4 "Segoe UI", sans-serif; padding: 20px; }
+    .pc950.is-off .off { display: flex; }
+    .pc950 .badge { position: absolute; left: 3px; bottom: 3px; padding: 1px 4px; border-radius: 3px; font: 8px/1.3 Consolas, monospace;
+                    background: #000a; color: #9fe8b8; pointer-events: none; opacity: .85; }
+    .pc950 .badge.stale { color: #ffd27a; }
+    .rfoff { opacity: .34 !important; filter: saturate(.3); }
+    .nope { opacity: .16 !important; filter: grayscale(1); cursor: not-allowed !important; }
+    .local950 { box-shadow: 0 0 0 1.5px #3cc27a, 0 2px 4px #0009 !important; }
+    .maybe950 { box-shadow: 0 0 0 1.5px #6b5320, 0 2px 4px #0009 !important; }
+    .pressed950 { filter: brightness(1.6) !important; }
+  `;
+  root.append(st);
+
+  // The LCD becomes the 950's screen.
+  const scr = root.querySelector('.screen');
+  const wrap = document.createElement('div');
+  wrap.className = 'pc950';
+  screenCanvas = document.createElement('canvas');
+  screenCanvas.width = W; screenCanvas.height = H;
+  trailCanvas = document.createElement('canvas');
+  trailCanvas.width = W; trailCanvas.height = H;
+  overlay = document.createElement('div');
+  overlay.className = 'off';
+  overlay.textContent = 'Remote screen off. Click to wake it.';
+  badge = document.createElement('div');
+  badge.className = 'badge';
+  wrap.append(screenCanvas, trailCanvas, overlay, badge);
+  // Hide the card's own LCD contents rather than removing them: its clock
+  // and pager timers keep writing to them.
+  for (const ch of scr.children) ch.style.display = 'none';
+  scr.append(wrap);
+  new MutationObserver(() => { if (!scr.contains(wrap)) scr.append(wrap); }).observe(scr, { childList: true });
+  if (ui.lastFrame) drawFrame(ui.lastFrame);
+  setScreenOn(ui.screenOn);
+  attachTouch(root, wrap);
+  attachKeys(root);
+  markKeys();
+  fitCard();
+}
+
+// The remote is drawn with its LCD at the 950's real 240×320 when the window is tall enough,
+// and shrinks to fit when it isn't.
+function fitCard() {
+  if (!card) return;
+  const base = ui.settings.body === 'flat' ? 1.24 : 1.36;
+  card.style.zoom = base;
+  const natural = card.getBoundingClientRect().height / base;
+  if (!natural) return;
+  const z = Math.min(base, (innerHeight - 20) / natural);
+  card.style.zoom = z.toFixed(4);
+  $('remote').style.width = `${Math.ceil(card.getBoundingClientRect().width) + 4}px`;
+}
+addEventListener('resize', () => { clearTimeout(fitCard.t); fitCard.t = setTimeout(fitCard, 80); });
+
+function markKeys() {
+  if (!card || !card.shadowRoot) return;
+  const rm = card.shadowRoot.querySelector('.rm');
+  if (!rm) return;
+  for (const el of rm.querySelectorAll('.rfoff, .local950, .maybe950, .nope')) el.classList.remove('rfoff', 'local950', 'maybe950', 'nope');
+  for (const el of rm.querySelectorAll('[data-ev-id], button')) {
+    if (el.closest('.screen')) continue;
+    const id = keyIdOf(el);
+    if (id && NOT_ON_950.test(id)) { el.classList.add('nope'); el.title = 'Not on the 950'; continue; }
+    const k = id && KEYMAP[id];
+    if (!k) continue;
+    const [label, code] = k;
+    if (LOCAL_KEYS.has(code)) {
+      el.classList.add('local950'); el.title = `${label}: acts on the remote`;
+    } else if (MAYBE_LOCAL.has(code)) {
+      el.classList.add('maybe950');
+      el.title = `${label}: acts on the remote in Settings and Pairing` + (ui.rf ? '; otherwise goes to the Hub' : '; elsewhere it needs RF keys on');
+    } else {
+      el.title = `${label}: goes to the Hub over RF` + (ui.rf ? '' : ' (turn RF keys on)');
+      if (!ui.rf && !(el instanceof SVGElement) && !el.parentElement.closest('.rfoff')) el.classList.add('rfoff');
+    }
+  }
+  // The D-pad, volume and channel rockers are drawn in one SVG that also holds
+  // the Activities and Devices faces: dim its parts, not the whole cluster.
+  if (!ui.rf) {
+    for (const el of rm.querySelectorAll('.navigation .nav-rocker, .navigation .diamond, .navigation .okc, .navigation .nav-labels, .navigation .nav-face-bl, .navigation .nav-face-br')) el.classList.add('rfoff');
+  }
+}
+
+function dpadKey(el, ev) {
+  // The diamond is one hit circle: the angle picks the direction, the centre is OK.
+  const ok = card.shadowRoot.querySelector('circle.okc');
+  const r = el.getBoundingClientRect();
+  const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  const dx = ev.clientX - cx, dy = ev.clientY - cy;
+  const okR = ok ? ok.getBoundingClientRect().width / 2 : r.width * 0.23;
+  if (Math.hypot(dx, dy) <= okR) return ['OK', 352];
+  if (Math.abs(dx) > Math.abs(dy)) return dx > 0 ? ['Right', 106] : ['Left', 105];
+  return dy > 0 ? ['Down', 108] : ['Up', 103];
+}
+
+function attachKeys(root) {
+  let pressed = null;
+  const down = (ev) => {
+    if (ev.button !== 0 || ev.composedPath().some((n) => n.classList && n.classList.contains('pc950'))) return;
+    const path = ev.composedPath();
+    let el = null, id = null;
+    for (const n of path) { id = keyIdOf(n); if (id || n === root) { el = n; break; } }
+    const isDiamond = path.some((n) => n.dataset && n.dataset.evId === 'ev12') || path.some((n) => n.classList && n.classList.contains('okc'));
+    // Swallow every press on the card: its own demo handlers must not run.
+    ev.preventDefault(); ev.stopPropagation();
+    let key = null;
+    if (isDiamond) {
+      const hit = root.querySelector('[data-ev-id="ev12"]');
+      key = dpadKey(hit, ev); el = hit;
+    } else if (id && NOT_ON_950.test(id)) { log('warn', 'The 950 has no number pad'); return; }
+    else if (id) key = KEYMAP[id];
+    if (!key) return;
+    pressed = { key, el, t: performance.now() };
+    el.classList.add('pressed950');
+  };
+  const up = (ev) => {
+    ev.stopPropagation();
+    if (!pressed) return;
+    const { key, el, t } = pressed;
+    pressed = null;
+    el.classList.remove('pressed950');
+    const ms = Math.max(60, Math.min(MAX_MS, Math.round(performance.now() - t)));
+    sendKey(key, ms);
+  };
+  root.addEventListener('pointerdown', down, true);
+  root.addEventListener('pointerup', up, true);
+  root.addEventListener('pointercancel', () => { if (pressed) pressed.el.classList.remove('pressed950'); pressed = null; }, true);
+  for (const type of ['click', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'dblclick', 'contextmenu']) {
+    root.addEventListener(type, (ev) => {
+      if (!ev.composedPath().some((n) => n.classList && n.classList.contains('pc950')) || type === 'contextmenu') {
+        ev.stopPropagation(); ev.preventDefault();
+      }
+    }, true);
+  }
+}
+
+function sendKey([label, code], ms) {
+  if (!LOCAL_KEYS.has(code) && !MAYBE_LOCAL.has(code) && !ui.rf) {
+    addGesture({ n: '–', what: 'key', where: `${label} (${code})`, ms, status: 'refused', detail: 'RF keys off' });
+    return;
+  }
+  act({ kind: 'key', code, ms, label });
+}
+
+// ------------------------------------------------------------------ the screen: touch input
+function toScreen(ev) {
+  const r = screenCanvas.getBoundingClientRect();
+  const x = Math.round(((ev.clientX - r.left) / r.width) * W - 0.5);
+  const y = Math.round(((ev.clientY - r.top) / r.height) * H - 0.5);
+  return [Math.max(0, Math.min(W - 1, x)), Math.max(0, Math.min(H - 1, y))];
+}
+
+// Listeners sit on the card's shadow root in the capture phase, so they run
+// before (and instead of) the card's own handlers.
+function attachTouch(root, el) {
+  let pts = null, wheelAcc = 0, wheelTimer = 0, wheelAt = null;
+  const inside = (ev) => ev.composedPath().includes(el);
+  root.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0 || !inside(ev)) return;
+    ev.preventDefault(); ev.stopPropagation();
+    try { el.setPointerCapture(ev.pointerId); } catch { /* synthetic pointer */ }
+    const [x, y] = toScreen(ev);
+    pts = [[x, y, performance.now()]];
+    clearTrail(); drawTrail(pts);
+  }, true);
+  root.addEventListener('pointermove', (ev) => {
+    if (!pts) return;
+    ev.stopPropagation();
+    const co = ev.getCoalescedEvents ? ev.getCoalescedEvents() : [];
+    for (const e of co.length ? co : [ev]) {
+      const [x, y] = toScreen(e);
+      const last = pts[pts.length - 1];
+      if (x !== last[0] || y !== last[1]) pts.push([x, y, e.timeStamp || performance.now()]);
+    }
+    drawTrail(pts);
+  }, true);
+  const finish = (ev, cancelled) => {
+    if (!pts) return;
+    ev.stopPropagation();
+    const tUp = performance.now();
+    const p = pts; pts = null;
+    if (cancelled) { clearTrail(); return; }
+    sendContact(p, tUp);
+    setTimeout(clearTrail, 450);
+  };
+  root.addEventListener('pointerup', (ev) => finish(ev, false), true);
+  root.addEventListener('pointercancel', (ev) => finish(ev, true), true);
+  root.addEventListener('wheel', (ev) => {
+    if (!inside(ev)) return;
+    ev.preventDefault(); ev.stopPropagation();
+    wheelAcc += ev.deltaY;
+    wheelAt = wheelAt || toScreen(ev);
+    clearTimeout(wheelTimer);
+    wheelTimer = setTimeout(() => {
+      // Wheel down shows what is further down: the finger moves up the screen.
+      const dist = Math.max(-150, Math.min(150, Math.round(-wheelAcc * 0.5)));
+      const [x, y0] = wheelAt;
+      const sy = Math.max(20, Math.min(H - 20, dist < 0 ? Math.max(y0, 40 - dist) : Math.min(y0, H - 40 - dist)));
+      const ey = Math.max(0, Math.min(H - 1, sy + dist));
+      wheelAcc = 0; wheelAt = null;
+      if (Math.abs(ey - sy) >= 8) act({ kind: 'path', points: [[x, sy], [x, ey, 260], [x, ey, 120]] });
+    }, 120);
+  }, { passive: false, capture: true });
+}
+
+// Turn a mouse contact into one complete gesture for the helper: a tap (with
+// its real duration, so a long press stays a long press) or a path of at most
+// 24 timed segments that keeps the drag's speed, including the final 60 ms
+// the remote uses for fling velocity, and any pause before you let go.
+function sendContact(pts, tUp) {
+  const [sx, sy, t0] = pts[0];
+  const dur = Math.round(tUp - t0);
+  let far = 0;
+  for (const [x, y] of pts) far = Math.max(far, Math.hypot(x - sx, y - sy));
+  if (far < 5) {
+    act({ kind: 'tap', x: sx, y: sy, ms: Math.max(20, Math.min(MAX_MS, dur)) });
+    return;
+  }
+  const seq = pts.slice();
+  if (tUp - seq[seq.length - 1][2] > 24) { // held still before lifting
+    const l = seq[seq.length - 1];
+    seq.push([l[0], l[1], tUp]);
+  }
+  if (seq[1] && seq[1][2] - t0 > 60) { // held still before moving
+    seq.splice(1, 0, [sx, sy, seq[1][2] - 12]);
+  }
+  const keep = simplify(seq, MAX_SEGMENTS);
+  const points = [[keep[0][0], keep[0][1]]];
+  let prevT = t0 + FRAME_MS, total = FRAME_MS;
+  for (let i = 1; i < keep.length; i++) {
+    let ms = Math.max(0, Math.round(keep[i][2] - prevT));
+    if (total + ms > MAX_MS) ms = Math.max(0, MAX_MS - total);
+    total += ms;
+    prevT = keep[i][2];
+    points.push([keep[i][0], keep[i][1], ms]);
+  }
+  const a = keep[keep.length - 2], b = keep[keep.length - 1];
+  const fast = Math.hypot(b[0] - a[0], b[1] - a[1]) / Math.max(1, b[2] - a[2]) > 0.5;
+  act({ kind: 'path', points, fling: fast });
+}
+
+// Douglas-Peucker on (x, y, time) with the end kept dense: the last ~72 ms of
+// samples stay (12 ms apart at most), so the release speed is exact.
+function simplify(pts, maxSegs) {
+  const tEnd = pts[pts.length - 1][2];
+  const must = new Set([0, pts.length - 1]);
+  let lastKept = Infinity;
+  for (let i = pts.length - 2; i > 0 && tEnd - pts[i][2] <= 72; i--) {
+    if (lastKept - pts[i][2] >= 12 && must.size < Math.floor(maxSegs / 3)) { must.add(i); lastKept = pts[i][2]; }
+  }
+  const TS = 0.25; // 1 ms counts as 0.25 px
+  const dist = (p, a, b) => {
+    const ax = a[0], ay = a[1], at = a[2] * TS, bx = b[0] - ax, by = b[1] - ay, bt = b[2] * TS - at;
+    const px = p[0] - ax, py = p[1] - ay, pt = p[2] * TS - at;
+    const len = bx * bx + by * by + bt * bt || 1;
+    const k = Math.max(0, Math.min(1, (px * bx + py * by + pt * bt) / len));
+    return Math.hypot(px - k * bx, py - k * by, pt - k * bt);
+  };
+  for (let eps = 0.75; ; eps *= 1.5) {
+    const keep = new Set(must);
+    const sorted = [...must].sort((a, b) => a - b);
+    for (let s = 0; s < sorted.length - 1; s++) {
+      const stack = [[sorted[s], sorted[s + 1]]];
+      while (stack.length) {
+        const [i, j] = stack.pop();
+        let best = -1, bi = -1;
+        for (let k = i + 1; k < j; k++) { const d = dist(pts[k], pts[i], pts[j]); if (d > best) { best = d; bi = k; } }
+        if (best > eps) { keep.add(bi); stack.push([i, bi], [bi, j]); }
+      }
+    }
+    if (keep.size - 1 <= maxSegs || eps > 1e5) {
+      let out = [...keep].sort((a, b) => a - b).map((i) => pts[i]);
+      while (out.length - 1 > maxSegs) out.splice(1, 1);
+      return out;
+    }
+  }
+}
+
+function drawTrail(pts) {
+  const g = trailCanvas.getContext('2d');
+  g.clearRect(0, 0, W, H);
+  g.lineWidth = 3; g.lineCap = 'round'; g.lineJoin = 'round';
+  g.strokeStyle = 'rgba(226,58,58,.85)';
+  g.beginPath();
+  pts.forEach(([x, y], i) => (i ? g.lineTo(x + 0.5, y + 0.5) : g.moveTo(x + 0.5, y + 0.5)));
+  g.stroke();
+  const [x, y] = pts[pts.length - 1];
+  g.fillStyle = 'rgba(226,58,58,.5)';
+  g.beginPath(); g.arc(x + 0.5, y + 0.5, 9, 0, 7); g.fill();
+}
+function clearTrail() { if (trailCanvas) trailCanvas.getContext('2d').clearRect(0, 0, W, H); }
+
+// ------------------------------------------------------------------ the screen: frames
+let frameFetching = false, frameWanted = 0;
+async function fetchFrame(seq) {
+  frameWanted = Math.max(frameWanted, seq);
+  if (frameFetching) return;
+  frameFetching = true;
+  try {
+    while (frameWanted > ui.frameSeq) {
+      const want = frameWanted;
+      const r = await fetch(`/frame?t=${encodeURIComponent(TOKEN)}&seq=${want}`, { cache: 'no-store' });
+      if (!r.ok) break;
+      const got = Number(r.headers.get('X-Frame-Seq')) || want;
+      const buf = await r.arrayBuffer();
+      if (got > ui.frameSeq) {
+        ui.frameSeq = got;
+        ui.lastFrame = new Uint16Array(buf);
+        drawFrame(ui.lastFrame);
+      }
+      if (got >= frameWanted) break;
+    }
+  } finally { frameFetching = false; }
+}
+
+const rgba = new ImageData(W, H);
+function drawFrame(px) {
+  if (!screenCanvas) return;
+  const d = rgba.data;
+  for (let i = 0, o = 0; i < px.length; i++, o += 4) {
+    const v = px[i];
+    const r = v >> 11, g = (v >> 5) & 63, b = v & 31;
+    d[o] = (r << 3) | (r >> 2); d[o + 1] = (g << 2) | (g >> 4); d[o + 2] = (b << 3) | (b >> 2); d[o + 3] = 255;
+  }
+  screenCanvas.getContext('2d').putImageData(rgba, 0, 0);
+}
+
+function setScreenOn(on) {
+  ui.screenOn = on;
+  const wrap = screenCanvas && screenCanvas.parentElement;
+  if (wrap) wrap.classList.toggle('is-off', !on);
+  $('m-screen').textContent = ui.status !== 'online' ? '–' : on ? 'live' : 'off';
+  $('m-screen').className = on ? 'okc' : 'dimc';
+}
+
+// ------------------------------------------------------------------ console
+function spark(id, values, max) {
+  const n = values.length;
+  if (!n) return;
+  const top = max || Math.max(...values, 1);
+  $(id).setAttribute('points', values.map((v, i) => `${(i * 100) / Math.max(1, n - 1)},${(21 - (Math.min(v, top) / top) * 19).toFixed(1)}`).join(' '));
+}
+
+function log(level, text, t) {
+  const el = $('log');
+  const line = document.createElement('div');
+  line.className = { error: 'redc', warn: 'ambc', ui: 'cyan', info: '' }[level] || '';
+  line.textContent = `${t || new Date().toTimeString().slice(0, 8)} ${text}`;
+  const stick = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
+  el.append(line);
+  while (el.childElementCount > 400) el.firstChild.remove();
+  if (stick) el.scrollTop = el.scrollHeight;
+}
+
+function addGesture(row) {
+  const tb = $('gestures');
+  const tr = document.createElement('tr');
+  const ok = ['verified', 'jumped', 'woke', 'state'].includes(row.status);
+  const cls = ok ? 'okc' : row.status === 'refused' || row.status === 'woke' ? 'ambc' : 'redc';
+  let receipt = row.status;
+  if (row.status === 'verified') {
+    receipt = 'ok' + (row.frames > 1 ? `, ${row.frames} frames` : '') + (row.settled ? ', settled' : ', moving');
+    if (row.mismatch) receipt += ', MISMATCH';
+  }
+  if (row.detail) receipt += `: ${row.detail}`;
+  const view = row.view ? row.view + (row.view === 'settings' && row.settings_page ? `/${row.settings_page}` : '') : '–';
+  for (const [v, c] of [[row.n, ''], [row.what, ''], [row.where, ''], [row.ms ?? '–', ''], [row.ack_ms != null ? row.ack_ms : '–', ''], [view, ''], [receipt, cls + ' why']]) {
+    const td = document.createElement('td');
+    td.textContent = v; if (c) td.className = c;
+    tr.append(td);
+  }
+  tb.prepend(tr);
+  while (tb.childElementCount > 12) tb.lastChild.remove();
+}
+
+function showStatus(status, detail) {
+  ui.status = status;
+  const b = $('banner');
+  const titles = { online: 'Connected', connecting: 'Connecting…', offline: 'Not connected', helper: 'Input helper missing',
+    nolzop: 'Screen mirror unavailable', fbformat: 'Unexpected screen format' };
+  $('banner-title').textContent = titles[status] || status;
+  $('banner-detail').textContent = detail || '';
+  b.className = 'banner ' + (status === 'online' ? 'online' : status === 'connecting' ? 'warn' : 'bad');
+  setScreenOn(ui.screenOn);
+}
+
+function showHello(h) {
+  if (h && h.ui_pid) $('banner-detail').textContent = `remote_ui PID ${h.ui_pid} · helper ${h.version || 'missing'}${h.helper && h.helper !== 'simulated' ? ' ' + h.helper.slice(0, 8) : ''}${h.helper === 'simulated' ? ' (simulated 950)' : ''}`;
+}
+
+function showState(st) {
+  ui.state = st;
+  setScreenOn(!!st.screen_on);
+  $('m-screen-sub').textContent = !st.screen_on ? 'screen blanked' : st.busy ? 'busy' : st.settled ? 'settled' : 'moving';
+  let where = st.view || '';
+  if (st.view === 'settings') where += ` › ${st.settings_page}`;
+  if (st.menu) where += ' › menu';
+  $('view-now').textContent = where ? `remote is on: ${where}` : '';
+}
+
+function pressed(id, on) { $(id).setAttribute('aria-pressed', on ? 'true' : 'false'); }
+
+function applySettings(s) {
+  if (s.settings) {
+    const bodyChanged = s.settings.body !== ui.settings.body || s.settings.buttons !== ui.settings.buttons;
+    ui.settings = { ...ui.settings, ...s.settings };
+    for (const seg of document.querySelectorAll('.seg[data-setting]')) {
+      for (const b of seg.querySelectorAll('button')) pressed(b.id || (b.id = `seg-${seg.dataset.setting}-${b.dataset.v}`), ui.settings[seg.dataset.setting] === b.dataset.v);
+    }
+    if (bodyChanged || !card) buildCard();
+  }
+  if ('rf' in s) { ui.rf = s.rf; pressed('sw-rf', ui.rf); markKeys(); }
+  if ('keep_awake' in s) { ui.keepAwake = s.keep_awake; pressed('sw-awake', ui.keepAwake); }
+  if ('input_on' in s) { ui.inputOn = s.input_on; pressed('sw-input', ui.inputOn); }
+}
+
+function frameAge() {
+  if (!ui.frameMeta) return;
+  const age = (Date.now() / 1000 - ui.frameMeta.at);
+  const m = ui.frameMeta;
+  $('m-frame').textContent = `${(m.bytes / 1024).toFixed(0)} KB · ${m.fetch_ms} ms`;
+  $('m-frame-sub').textContent = `${age < 10 ? age.toFixed(1) : Math.round(age)} s ago · ${m.verified ? 'hash checked' : 'changed while read'}`;
+  if (badge) {
+    badge.textContent = `#${m.seq} ${m.verified ? '✓' : '~'} ${age < 10 ? age.toFixed(1) : Math.round(age)}s`;
+    badge.classList.toggle('stale', !m.verified);
+  }
+}
+setInterval(frameAge, 500);
+
+// ------------------------------------------------------------------ events from the bridge
+function connectEvents() {
+  const es = new EventSource(`/events?t=${encodeURIComponent(TOKEN)}`);
+  es.addEventListener('snapshot', (e) => {
+    const s = JSON.parse(e.data);
+    ui.destinations = s.destinations;
+    const sel = $('go');
+    if (!sel.options.length) {
+      for (const d of s.destinations) sel.add(new Option(d.replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase()), d));
+      sel.value = 'graphic-themes';
+    }
+    applySettings({ settings: s.settings, rf: s.rf, keep_awake: s.keep_awake, input_on: s.input_on });
+    showStatus(s.status, '');
+    showHello(s.hello);
+    if (s.state) showState(s.state);
+    if (s.frame) { ui.frameMeta = s.frame; fetchFrame(s.frame.seq); }
+    fetch(`/api/gh?t=${encodeURIComponent(TOKEN)}`).then((r) => r.json()).then((v) => ghEvent('view', v)).catch(() => {});
+  });
+  es.addEventListener('status', (e) => { const s = JSON.parse(e.data); showStatus(s.status, s.detail); if (s.status === 'online') showHello(s.hello); });
+  es.addEventListener('state', (e) => showState(JSON.parse(e.data)));
+  es.addEventListener('screen', (e) => setScreenOn(JSON.parse(e.data).on));
+  es.addEventListener('frame', (e) => { const m = JSON.parse(e.data); ui.frameMeta = m; frameAge(); fetchFrame(m.seq); });
+  es.addEventListener('receipt', (e) => addGesture(JSON.parse(e.data)));
+  es.addEventListener('log', (e) => { const l = JSON.parse(e.data); log(l.level, l.text, l.t); });
+  es.addEventListener('settings', (e) => applySettings(JSON.parse(e.data)));
+  es.addEventListener('link', (e) => {
+    const v = JSON.parse(e.data).rtt;
+    ui.link.push(v); if (ui.link.length > 40) ui.link.shift();
+    $('m-link').textContent = `${Math.round(v)} ms`; spark('s-link', ui.link);
+  });
+  es.addEventListener('cpu', (e) => {
+    const v = JSON.parse(e.data).pct;
+    ui.cpu.push(v); if (ui.cpu.length > 40) ui.cpu.shift();
+    $('m-cpu').textContent = `${v} %`; spark('s-cpu', ui.cpu, 100);
+  });
+  es.addEventListener('gh', (e) => ghEvent('view', JSON.parse(e.data)));
+  es.addEventListener('gh_busy', (e) => ghEvent('busy', JSON.parse(e.data)));
+  es.addEventListener('gh_new', (e) => ghEvent('new', JSON.parse(e.data)));
+  es.onerror = () => { showStatus('offline', 'The bridge (pc_control.py) is not answering.'); };
+}
+
+// ------------------------------------------------------------------ controls
+$('sw-input').onclick = () => setSetting('input_on', !ui.inputOn);
+$('sw-rf').onclick = () => setSetting('rf', !ui.rf);
+$('sw-awake').onclick = () => setSetting('keep_awake', !ui.keepAwake);
+$('b-wake').onclick = () => act({ kind: 'wake' });
+$('b-reconnect').onclick = () => post('/api/reconnect').catch((e) => log('error', e.message));
+$('go').onchange = () => { $('go-index').hidden = $('go').value !== 'device'; };
+$('b-go').onclick = () => {
+  const dest = $('go').value;
+  act(dest === 'device' ? { kind: 'go', dest, index: Number($('go-index').value) || 0 } : { kind: 'go', dest });
+};
+for (const seg of document.querySelectorAll('.seg[data-setting]')) {
+  seg.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setSetting(seg.dataset.setting, b.dataset.v); });
+}
+$('b-shot').onclick = () => post('/api/shot', { scale: 1 }).then((r) => log('info', `saved ${r.path}`)).catch((e) => log('warn', e.message));
+$('b-copy').onclick = () => {
+  if (!screenCanvas) return;
+  screenCanvas.toBlob((blob) => navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+    .then(() => log('info', 'screenshot copied (240×320)')).catch((e) => log('warn', `copy failed: ${e.message}`)));
+};
+$('b-refresh').onclick = () => post('/api/refresh').catch((e) => log('warn', e.message));
+$('b-clear').onclick = () => { $('log').replaceChildren(); };
+$('b-uilog').onclick = async () => {
+  try {
+    const r = await fetch(`/api/log?t=${encodeURIComponent(TOKEN)}&n=40`);
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error);
+    log('info', '── remote_ui log (last 40 lines) ──');
+    for (const l of d.lines) log('ui', l, ' ');
+  } catch (e) { log('warn', e.message); }
+};
+
+// ------------------------------------------------------------------ tabs
+function selectTab(name) {
+  document.body.dataset.tab = name;
+  for (const b of document.querySelectorAll('.tabs [data-tab]')) b.setAttribute('aria-selected', b.dataset.tab === name ? 'true' : 'false');
+  $('tab-remote').hidden = name !== 'remote';
+  $('tab-github').hidden = name !== 'github';
+  localStorage.setItem('tab', name);
+}
+document.querySelector('.tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) selectTab(b.dataset.tab); });
+selectTab(localStorage.getItem('tab') === 'github' ? 'github' : 'remote');
+initGitHub({ post, log, selectTab });
+
+// Keyboard: the remote's keys while the window has focus and the Remote tab is showing.
+const KB = { a: ['Activities', 364], d: ['Devices', 102], ArrowUp: ['Up', 103], ArrowDown: ['Down', 108],
+  ArrowLeft: ['Left', 105], ArrowRight: ['Right', 106], Enter: ['OK', 352], Escape: ['Exit', 174], m: ['Menu', 139] };
+const kbDown = new Map();
+addEventListener('keydown', (e) => {
+  if (e.target.closest && e.target.closest('select, input, textarea') || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (document.body.dataset.tab !== 'remote') return;
+  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  if (k === 'w' && !e.repeat) { act({ kind: 'wake' }); return; }
+  if (!KB[k]) return;
+  e.preventDefault();
+  if (!e.repeat && !kbDown.has(k)) kbDown.set(k, performance.now());
+});
+addEventListener('keyup', (e) => {
+  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  if (!kbDown.has(k)) return;
+  const ms = Math.max(60, Math.min(MAX_MS, Math.round(performance.now() - kbDown.get(k))));
+  kbDown.delete(k);
+  sendKey(KB[k], ms);
+});
+document.addEventListener('visibilitychange', () => setSetting('visible', !document.hidden));
+
+connectEvents();

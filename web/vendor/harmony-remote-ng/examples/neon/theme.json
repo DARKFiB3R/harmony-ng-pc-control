@@ -1,0 +1,58 @@
+{
+  "name": "Neon",
+  "palette": {
+    "bg": "#080D1C",
+    "card": "#111832",
+    "card_sel": "#221839",
+    "card_border": "#473464",
+    "divider": "#393459",
+    "outline": "#49466D",
+    "text": "#F5F5FF",
+    "text_muted": "#C6CCE8",
+    "on_accent": "#0D1020",
+    "accent": "#51E6FF",
+    "success": "#FFB05C",
+    "danger": "#FF6590",
+    "danger_dim": "#561A33",
+    "warning": "#FFDA83",
+    "warning_bg": "#432519",
+    "info": "#82DDFF",
+    "header": "#10142B",
+    "status_bg": "#0C1025",
+    "icon_well": "#121B35",
+    "icon_well_sel": "#241A39",
+    "icon_well_border": "#453561",
+    "icon_outline": "#8586B5"
+  },
+  "fonts": {
+    "main": "fonts/main.faa",
+    "main_large": "fonts/main_large.faa",
+    "main_xlarge": "fonts/main_xlarge.faa",
+    "title": "fonts/title.faa",
+    "title_large": "fonts/title_large.faa",
+    "title_xlarge": "fonts/title_xlarge.faa"
+  },
+  "layout": "grid",
+  "wallpaper": "backgrounds/neon-1.png",
+  "grid_style": "textured",
+  "line_art": "#E6EAFD",
+  "fonts_large": {
+    "main": "fonts/main.faa",
+    "title": "fonts/title.faa"
+  },
+  "large_text": [
+    "activities"
+  ],
+  "grid_labels": {
+    "2": "Chromecast",
+    "5": "Switch"
+  },
+  "grid_uppercase": true,
+  "grid_art_outline": false,
+  "grid_icon_offset_y": 11,
+  "grid_wide_icons": [
+    "1",
+    "2",
+    "12"
+  ]
+}
