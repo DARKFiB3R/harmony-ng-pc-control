@@ -802,6 +802,20 @@ $('sw-rf').onclick = () => setSetting('rf', !ui.rf);
 $('sw-awake').onclick = () => setSetting('keep_awake', !ui.keepAwake);
 $('b-wake').onclick = () => act({ kind: 'wake' });
 $('b-reconnect').onclick = () => post('/api/reconnect').catch((e) => log('error', e.message));
+function showShortcut(s) {
+  $('b-shortcut').textContent = s.exists ? 'Update the shortcut' : 'Add to Start menu';
+  $('b-shortcut').title = s.path;
+  $('b-shortcut-remove').hidden = !s.exists;
+  $('shortcut-hint').textContent = s.exists
+    ? 'right-click it in Start to pin it; update it if this folder moves'
+    : 'then right-click it in Start to pin it';
+}
+function shortcut(op) {
+  return post('/api/shortcut', { op }).then(showShortcut).catch((e) => log('error', e.message));
+}
+$('b-shortcut').onclick = () => shortcut('make');
+$('b-shortcut-remove').onclick = () => shortcut('remove');
+shortcut('check');
 $('go').onchange = () => { $('go-index').hidden = $('go').value !== 'device'; };
 $('b-go').onclick = () => {
   const dest = $('go').value;

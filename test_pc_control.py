@@ -608,5 +608,27 @@ class RefusedMoves(unittest.TestCase):
         self.assertEqual(m.predict("t|numpad/list0", "go:favorites:0")[0], "t|favorites/act1/list0")
 
 
+@unittest.skipUnless(pc.os.name == "nt", "Windows shortcut")
+class StartMenuShortcut(unittest.TestCase):
+    def test_shortcut_runs_pythonw_on_the_app(self):
+        import os, subprocess, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            os.environ["PCC_SHORTCUT_DIR"] = d
+            try:
+                lnk = pc.make_shortcut()
+            finally:
+                del os.environ["PCC_SHORTCUT_DIR"]
+            self.assertEqual(lnk.name, "950 PC Control.lnk")
+            out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                                  "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:L); "
+                                  "$s.TargetPath; $s.Arguments; $s.WorkingDirectory; $s.IconLocation"],
+                                 env=dict(os.environ, L=str(lnk)), capture_output=True, text=True).stdout.splitlines()
+            self.assertTrue(out[0].lower().endswith("pythonw.exe"), out[0])
+            self.assertEqual(out[1], f'"{pc.HERE / "pc_control.py"}"')
+            self.assertEqual(out[2], str(pc.HERE))
+            self.assertEqual(out[3], f"{pc.WEB / 'icon.ico'},0")
+            self.assertTrue((pc.WEB / "icon.ico").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()

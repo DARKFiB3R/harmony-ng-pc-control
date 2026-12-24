@@ -24,6 +24,8 @@ Double-click **`PC Control.cmd`**, or:
 py -3.13 pc_control.py
 ```
 
+To start it from the Start menu or the taskbar, press **Add to Start menu** in the Control panel, then right-click **950 PC Control** in Start and choose Pin to Start or Pin to taskbar. Windows offers neither for a shortcut to the `.cmd` file. Started that way there's no console window, and the app's output goes to `pc-control.log`.
+
 Closing the window stops the app. To try it without the remote, use a simulated 950:
 
 ```powershell
@@ -136,6 +138,7 @@ The **Backups** tab saves the Hub's settings and the 950's files to a folder on 
 - `web/` holds the window. `web/vendor/harmony-remote-ng/` is a copy of the card from [Harmony-NX](https://github.com/DARKFiB3R/harmony-nx) (formerly harmony-remote-ng) (MIT; see `SOURCE.txt` there).
 - `github_watch.py` is the GitHub watcher: conditional REST requests with the token from `gh auth token --user DARKFiB3R`, the rules that decide what's an alert, and `github.sqlite`. Start with `--no-github` to turn it off.
 - `screen_map.py` is the screen map, and `backups.py` the Hub and 950 backups (see above).
+- The icon, `web/icon.ico` (the window's and the Start menu shortcut's), shows ng·pc from 48 px up and, below that, ng over pc on a dark tile so it stays readable in a title bar. It follows the h·ng mark of [ha-harmony-ng](https://github.com/alexdelprete/ha-harmony-ng) and is set in Glacial Indifference Bold (SIL Open Font License). `tools/make_icon.py` redraws it from the font file.
 - `tools/tour_every_page.py` visits every page of a running PC Control (jumps, swipes and keys; no taps) and prints, per move, whether the page was predicted and matched, with timings.
 - `sim950.py` is the simulated 950. `test_pc_control.py` holds the host tests: `py -3.13 -B test_pc_control.py`.
 

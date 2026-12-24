@@ -1483,7 +1483,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if WEB.resolve() not in target.parents or not target.is_file():
             return self._send(404, {"error": "not found"})
         ctype = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
-                 ".css": "text/css; charset=utf-8", ".png": "image/png", ".svg": "image/svg+xml",
+                 ".css": "text/css; charset=utf-8", ".png": "image/png", ".svg": "image/svg+xml", ".ico": "image/x-icon",
                  ".json": "application/json"}.get(target.suffix, "application/octet-stream")
         self._send(200, target.read_bytes(), ctype)
 
@@ -1637,6 +1637,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(200, {"path": str(out)})
             if path.startswith("/api/gh/"):
                 return self.gh_post(path[8:], body)
+            if path == "/api/shortcut":
+                lnk = shortcut_path()
+                if body.get("op") == "make":
+                    make_shortcut()
+                    ctl.log("info", f"made {lnk}")
+                elif body.get("op") == "remove":
+                    lnk.unlink(missing_ok=True)
+                    ctl.log("info", f"removed {lnk}")
+                return self._send(200, {"exists": lnk.is_file(), "path": str(lnk)})
             if path == "/api/reconnect":
                 ctl.reconnect()
                 return self._send(200, {"ok": True})
@@ -1768,6 +1777,43 @@ def open_window(url):
                       "--disable-features=msImplicitSignin"])
 
 
+SHORTCUT_NAME = "950 PC Control.lnk"
+
+
+def shortcut_path():
+    """The Start menu entry. Windows only offers Pin to Start and Pin to taskbar for shortcuts to
+    programs, never for ones to a .cmd file, so this one runs pythonw.exe (Python without a
+    console window) on pc_control.py."""
+    folder = os.environ.get("PCC_SHORTCUT_DIR") or os.path.join(
+        os.environ.get("APPDATA") or "", "Microsoft", "Windows", "Start Menu", "Programs")
+    return Path(folder) / SHORTCUT_NAME
+
+
+def windowless_python():
+    exe = Path(sys.executable)
+    w = exe.with_name("pythonw.exe")
+    return w if w.is_file() else exe
+
+
+def make_shortcut():
+    path = shortcut_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # WScript.Shell writes the .lnk; the values go in through the environment, so paths with
+    # quotes or spaces can't break the script.
+    env = dict(os.environ, PCC_LNK=str(path), PCC_TARGET=str(windowless_python()),
+               PCC_ARGS=f'"{HERE / "pc_control.py"}"', PCC_DIR=str(HERE), PCC_ICON=f"{WEB / 'icon.ico'},0")
+    script = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:PCC_LNK); "
+              "$s.TargetPath = $env:PCC_TARGET; $s.Arguments = $env:PCC_ARGS; "
+              "$s.WorkingDirectory = $env:PCC_DIR; $s.IconLocation = $env:PCC_ICON; "
+              "$s.Description = 'Mirror and drive a Harmony Elite 950 running Harmony-NG'; $s.Save()")
+    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], env=env,
+                       capture_output=True, text=True, timeout=30,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if r.returncode != 0 or not path.is_file():
+        raise ValueError("couldn't make the shortcut: " + (r.stderr.strip().splitlines() or ["unknown error"])[-1])
+    return path
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="950 PC Control")
     ap.add_argument("--port", type=int, default=8950)
@@ -1776,6 +1822,10 @@ def main(argv=None):
     ap.add_argument("--keep-running", action="store_true", help="keep running after the window closes")
     ap.add_argument("--no-github", action="store_true", help="don't watch GitHub")
     args = ap.parse_args(argv)
+    if sys.stdout is None:
+        # Started from the Start menu shortcut (pythonw.exe): there is no console, so what would
+        # be printed goes to pc-control.log next to the app, newest run only.
+        sys.stdout = sys.stderr = open(HERE / "pc-control.log", "w", encoding="utf-8", buffering=1)
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")
