@@ -398,6 +398,7 @@ class Controller:
         self.pred = None        # the predicted screen being shown: {id, key, label, frame, t}
         self.pred_id = 0
         self.learn_from = None  # (page key, action) waiting for the page it leads to
+        self.awaiting_settle = False   # an action ran; the next settled page answers it
         self.learned = None     # (page key, frame hash) last filed, so an unchanged page isn't rewritten
 
     # ---------------- logging and publishing
@@ -772,8 +773,13 @@ class Controller:
         finally:
             if self.ran_on_remote and not action.get("quiet"):
                 self.lag_probe = (self.gesture_no, sent, time.monotonic())
-            elif self.pred:
-                self.end_prediction(None, cancelled=True)
+                self.awaiting_settle = True
+            else:
+                if self.pred:
+                    self.end_prediction(None, cancelled=True)
+                if not action.get("quiet"):
+                    # The window may be showing its own guess (a drag): tell it the action didn't run.
+                    self.bus.publish("predict_end", {"id": 0, "ms": None, "label": None, "cancelled": True, "matched": None})
             self.in_gesture.clear()
             self.poke.set()
 
@@ -837,7 +843,12 @@ class Controller:
         if self.map and self.learn_from and key:
             self.map.learn_move(*self.learn_from, key)
         self.learn_from = None
-        self.end_prediction(label)
+        if self.pred:
+            self.end_prediction(label)
+        elif self.awaiting_settle:
+            # No guess of the bridge's own, but the window may be showing a drag preview.
+            self.bus.publish("predict_end", {"id": 0, "ms": None, "label": label, "cancelled": False, "matched": None})
+        self.awaiting_settle = False
 
     def report_lag(self, how):
         """Log once per gesture: when the remote answered, and when the window showed the result."""

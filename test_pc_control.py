@@ -399,6 +399,15 @@ class Predictions(unittest.TestCase):
         self.assertFalse([k for k, _ in ctl.events if k == "predict"])
         self.assertEqual(ctl.learn_from, ("activities/list0", "key:102"))   # still learns while off
 
+    def test_a_drag_guess_always_gets_an_answer(self):
+        ctl = self.controller()
+        ctl.awaiting_settle = True                      # a drag ran; the bridge had no guess of its own
+        ctl.state = dict(ScreenMapRules.ST)
+        ctl.page_settled()
+        end = [d for k, d in ctl.events if k == "predict_end"][-1]
+        self.assertEqual((end["id"], end["label"], end["cancelled"]), (0, "Devices", False))
+        self.assertFalse(ctl.awaiting_settle)
+
     def test_swipes_are_learned_and_peeked(self):
         ctl = self.controller()
         swipe = {"kind": "path", "points": [[200, 200], [120, 200, 40], [50, 200, 30]], "fling": True}

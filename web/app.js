@@ -524,7 +524,9 @@ async function onPredict(p) {
 }
 
 function onPredictEnd(info) {
-  if (!ui.pred || ui.pred.id !== info.id) return;
+  // id 0: the bridge's answer to an action the window guessed itself (a drag).
+  if (!ui.pred || !(ui.pred.id === info.id || (info.id === 0 && ui.pred.kind === 'drag'))) return;
+  info = { ...info, id: ui.pred.id };
   // A new picture may still be downloading: give it a moment, then show the last real one.
   setTimeout(() => {
     if (!ui.pred || ui.pred.id !== info.id) return;
