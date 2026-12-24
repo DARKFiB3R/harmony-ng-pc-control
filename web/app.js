@@ -154,6 +154,7 @@ async function buildCard() {
   attachKeys(root);
   markKeys();
   fitCard();
+  fitWindow();
 }
 
 // The remote is drawn with its LCD at the 950's real 240×320 when the window is tall enough,
@@ -177,8 +178,16 @@ function fitWindow() {
   const m = 8;
   const aw = screen.availWidth - 2 * m, ah = screen.availHeight - 2 * m;
   const left = (screen.availLeft || 0) + m, top = (screen.availTop || 0) + m;
-  const w = Math.min(outerWidth, aw), h = Math.min(outerHeight, ah);
-  if (w < outerWidth || h < outerHeight) resizeTo(w, h);
+  // On opening, the window is as wide as the remote plus the console (whose width is capped),
+  // so there's no empty strip on the right. Later you can resize it as you like.
+  let want = outerWidth;
+  const r = $('remote').getBoundingClientRect(), con = document.querySelector('.console');
+  if (performance.now() < 4000 && r.width && con) {
+    const maxCon = parseFloat(getComputedStyle(con).maxWidth) || 640;
+    want = Math.ceil(r.right + 14 + maxCon + 14) + (outerWidth - innerWidth);
+  }
+  const w = Math.min(want, aw), h = Math.min(outerHeight, ah);
+  if (w !== outerWidth || h < outerHeight) resizeTo(w, h);
   const x = Math.min(Math.max(screenX, left), left + aw - w), y = Math.min(Math.max(screenY, top), top + ah - h);
   if (x !== screenX || y !== screenY) moveTo(x, y);
 }
