@@ -1637,6 +1637,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(200, {"path": str(out)})
             if path.startswith("/api/gh/"):
                 return self.gh_post(path[8:], body)
+            if path == "/api/note":
+                # A line from the page for the app's log (the GitHub pane's problems, for now).
+                level = body.get("level") if body.get("level") in ("info", "warn", "error") else "info"
+                ctl.log(level, str(body.get("text") or "")[:300])
+                return self._send(200, {"ok": True})
             if path == "/api/shortcut":
                 lnk = shortcut_path()
                 if body.get("op") == "make":
@@ -1679,6 +1684,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 raise ValueError("only https://github.com/ links open from here")
             if body.get("id"):
                 gh.mark_read([int(body["id"])])
+            if body.get("in_pane"):        # the page opens it in the GitHub pane itself
+                return self._send(200, {"ok": True})
             if hasattr(os, "startfile"):
                 os.startfile(url)
             else:
@@ -1723,7 +1730,11 @@ def find_browser():
     return None
 
 
-EDGE_PROFILE = HERE / ".edge-harmony-ng"
+EDGE_PROFILE = Path(os.environ.get("PCC_EDGE_PROFILE") or HERE / ".edge-harmony-ng")   # override: tests only
+# PC Control's own window (host/, built with "dotnet build -c Release"): the page, with GitHub
+# embedded in its GitHub pane. Without it, the page opens in an Edge app window instead.
+HOST_EXE = HERE / "host" / "out" / "PCControlHost.exe"
+WEBVIEW_DATA = Path(os.environ.get("PCC_WEBVIEW_DATA") or HERE / ".webview")   # override: tests only
 
 
 def seed_profile():
@@ -1736,6 +1747,22 @@ def seed_profile():
                                  "browser": {"has_seen_welcome_page": True}}), "utf-8")
     (EDGE_PROFILE / "Local State").write_text(json.dumps(
         {"profile": {"info_cache": {"Default": {"name": "harmony-ng"}}, "last_used": "Default"}}), "utf-8")
+
+
+def quiet_profile():
+    """No password saving or form filling in the window's profile: you sign in to GitHub
+    there, and Edge shouldn't keep (or offer to keep) the password. Set before each start,
+    as Edge reads its preferences only when it starts."""
+    prefs = EDGE_PROFILE / "Default" / "Preferences"
+    try:
+        data = json.loads(prefs.read_text("utf-8"))
+    except (OSError, ValueError):
+        return
+    want = {"credentials_enable_service": False, "credentials_enable_autosignin": False}
+    data.setdefault("profile", {})["password_manager_enabled"] = False
+    data.setdefault("autofill", {}).update({"profile_enabled": False, "credit_card_enabled": False})
+    data.update(want)
+    prefs.write_text(json.dumps(data), "utf-8")
 
 
 def window_box():
@@ -1758,15 +1785,19 @@ def window_box():
 
 
 def open_window(url):
+    if HOST_EXE.is_file() and os.name == "nt":
+        subprocess.Popen([str(HOST_EXE), "--url", url, "--data", str(WEBVIEW_DATA)])
+        return
     # An app window (no tabs, no address bar) in its own profile folder next to the app, so
-    # your normal Edge profiles are never used. Add-ons and sync are off and the first-run
-    # pages are skipped: a new profile otherwise signs in with an account already on the PC,
-    # syncs your extensions and opens their welcome pages in a second window.
+    # your normal Edge profiles are never used. Sync is off and the first-run pages are
+    # skipped: a new profile otherwise signs in with an account already on the PC, syncs your
+    # extensions and opens their welcome pages in a second window.
     browser = find_browser()
     if not browser:
         webbrowser.open(url)
         return
     seed_profile()
+    quiet_profile()
     w, h, x, y = window_box()
     subprocess.Popen([browser, f"--app={url}", f"--window-size={w},{h}", f"--window-position={x},{y}",
                       f"--user-data-dir={EDGE_PROFILE}", "--profile-directory=Default",
@@ -1825,7 +1856,8 @@ def main(argv=None):
     if sys.stdout is None:
         # Started from the Start menu shortcut (pythonw.exe): there is no console, so what would
         # be printed goes to pc-control.log next to the app, newest run only.
-        sys.stdout = sys.stderr = open(HERE / "pc-control.log", "w", encoding="utf-8", buffering=1)
+        log_name = "pc-control-sim.log" if args.sim else "pc-control.log"   # a simulated run never overwrites yours
+        sys.stdout = sys.stderr = open(HERE / log_name, "w", encoding="utf-8", buffering=1)
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")

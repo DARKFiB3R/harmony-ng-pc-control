@@ -630,5 +630,18 @@ class StartMenuShortcut(unittest.TestCase):
             self.assertTrue((pc.WEB / "icon.ico").is_file())
 
 
+class GitHubPaneHost(unittest.TestCase):
+    def test_host_project_pins_signed_packages_and_is_launched(self):
+        import json, re
+        proj = (pc.HERE / "host" / "PCControlHost.csproj").read_text("utf-8")
+        self.assertRegex(proj, r'Microsoft.Web.WebView2" Version="\[[\d.]+\]"')        # exact version
+        self.assertIn("<RestorePackagesWithLockFile>true", proj)
+        lock = json.loads((pc.HERE / "host" / "packages.lock.json").read_text("utf-8"))
+        self.assertIn("Microsoft.Web.WebView2", lock["dependencies"][".NETFramework,Version=v4.8"])
+        self.assertEqual(pc.HOST_EXE, pc.HERE / "host" / "out" / "PCControlHost.exe")
+        src = (pc.HERE / "host" / "Program.cs").read_text("utf-8")
+        self.assertIn('e.Source.StartsWith(origin + "/")', src)           # only the app's page may command it
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -13,7 +13,7 @@ The window displays your remote hardware using [Harmony-NX](https://github.com/D
   - Python 3.13 or later. No pip packages.
   - The OpenSSH client (built into Windows 10 and 11).
   - The USB Ethernet adapter at `192.168.2.2/24`, and root SSH to the 950 with `~/.ssh/harmony_owner_ed25519` and the pinned `~/.ssh/harmony_ng_known_hosts` (the same set-up `950ui.py` uses).
-  - Edge or Chrome for the window (it falls back to your default browser).
+  - The WebView2 runtime for the window (part of Windows 10 and 11, with Edge), and PC Control's window program, built once (see *Building the window*). Without it the page opens in an Edge or Chrome app window, and GitHub links open in your browser.
   - For the GitHub tab: the GitHub CLI (`gh`), signed in as DARKFiB3R. Other signed-in accounts are fine; the tab always asks gh for DARKFiB3R's token by name.
 
 ## Running it
@@ -25,6 +25,16 @@ py -3.13 pc_control.py
 ```
 
 To start it from the Start menu or the taskbar, press **Add to Start menu** in the Control panel, then right-click **950 PC Control** in Start and choose Pin to Start or Pin to taskbar. Windows offers neither for a shortcut to the `.cmd` file. Started that way there's no console window, and the app's output goes to `pc-control.log`.
+
+### Building the window
+
+PC Control's window is a small program in `host/` (C#, .NET Framework 4.8, which is part of Windows). Build it once, and again after updating PC Control, with the .NET SDK:
+
+```powershell
+dotnet build -c Release host
+```
+
+It shows PC Control's page and, in the GitHub tab, GitHub itself, embedded in the window. Its two packages (Microsoft.Web.WebView2 and Microsoft.NETFramework.ReferenceAssemblies) come from nuget.org, pinned to exact versions and checked against the hashes in `host/packages.lock.json`; both are signed by Microsoft. Close PC Control before building: Windows won't replace a running program.
 
 Closing the window stops the app. To try it without the remote, use a simulated 950:
 
@@ -62,13 +72,20 @@ py -3.13 pc_control.py --sim
 
 ## The GitHub tab
 
-The GitHub tab watches [Harmony-NG/harmony-ng](https://github.com/Harmony-NG/harmony-ng) (it moved there from `iranl/harmony-ng`) and your fork, and tells you when something worth your attention happens. It only reads: it never comments, labels, approves or merges, and its links open in your normal browser.
+The GitHub tab watches [Harmony-NG/harmony-ng](https://github.com/Harmony-NG/harmony-ng) (it moved there from `iranl/harmony-ng`) and your fork, and tells you when something worth your attention happens. It only reads: it never comments, labels, approves or merges by itself.
 
 **Whose view it is.** It reads as DARKFiB3R, whichever gh account is active, and checks that the token belongs to DARKFiB3R before using it. If DARKFiB3R isn't signed in to gh, the tab says so instead of using another account. Public data (PRs, CI, releases) would look the same to any account; notifications, mentions, review requests and "your PRs" are DARKFiB3R's.
 
 **When it checks.** Every minute, every 5 minutes or never (*Check now* any time), while the window is open, minimised included. Every request is conditional, and GitHub doesn't count an unchanged answer against the hourly limit: a check where nothing changed takes about 6–8 s in the background and costs nothing. The first check on a new PC reads every open PR's files and reviews (about 130 requests, 20–30 s).
 
 **What's kept.** `github.sqlite` next to the app holds the history of events, your PR history, a daily count, hardware-test notes and the request cache. Changes made while the window was closed show up the next time it opens.
+
+**The GitHub pane.** Links open in a pane under the lists, showing GitHub itself (or in your browser, with *In your browser*). Above it is a row of repo shortcuts: Harmony-NG and your fork to start with, and *+ Add repo* (owner/repo or a GitHub link) for any others; × removes one. With nothing open, the pane offers your fork, or Harmony-NG if you have none. The pane has *Back*, *Open in browser* and *Close*, and collapses like the other sections. Sign in to GitHub in the pane, once, to comment and review; every sign-in works there (password and two-factor, passkey, Google, Apple, single sign-on).
+
+**Is signing in here safe?** As safe as signing in to GitHub in Edge. The pane is Microsoft's WebView2, the browser engine inside Edge, and GitHub runs in it as an ordinary page: nothing about GitHub is changed, blocked or worked around, so all of GitHub's own protections apply.
+- Your password and codes go straight to GitHub over HTTPS. `pc_control.py` never sees them, and PC Control's page can't read the pane: they're separate views of separate sites.
+- The sign-in is kept in the window's own folder, `.webview/` next to the app, encrypted by Windows as Edge's profiles are. It isn't your browser's profile, has no Microsoft account and doesn't sync, and the pane never offers to save passwords or form data. Delete the folder to sign out everywhere.
+- A link you click to another site isn't opened in the pane: *Open this link in your browser?* asks first, then hands it to your normal browser. Sign-in pages GitHub sends you to (Google, Apple, your company's) open in the pane as part of signing in.
 
 **Sub-tabs:**
 - **For you:** your totals (open PRs, how many wait on you or on a reviewer, merged in 7 / 30 days and in all, median wait for a first review and median time to merge), the alerts you haven't opened, your open PRs and your PR history.
@@ -134,7 +151,7 @@ The **Backups** tab saves the Hub's settings and the 950's files to a folder on 
   - The **screen** session asks for the UI state and an MD5 of the displayed framebuffer page. If the hash differs from the frame the window shows, the 950 sends the page through BusyBox `lzop -1`. The bridge decodes it (`lzo1x.py`, pure Python) and checks the hash.
 - **Connecting:** you can start the app before plugging the remote in. Until Windows gives the USB adapter `192.168.2.2`, the app checks for that address twice a second (on this PC only, nothing goes to the remote) and connects as soon as it appears. The log says how long after the link came up it connected.
 - Nothing is installed or written on the remote. Frames are read the same way `ui_inject shot` reads them, but without taking the lease or waking the screen.
-- The window is an Edge (or Chrome) app window in its own bare profile, `.edge-harmony-ng\` next to the app, named harmony-ng. Your own browser profiles are never used. Add-ons, sync and Edge's automatic sign-in (`--disable-features=msImplicitSignin`) are off, so no account is attached and no welcome pages or second window open. Delete the folder any time; it's recreated on the next start.
+- The window is `host/PCControlHost.exe` (see *Building the window*): PC Control's page and the GitHub pane are two WebView2 views in it, with their data in `.webview\` next to the app. It has its own taskbar button and the ng·pc icon. Without it, the page opens in an Edge (or Chrome) app window in its own bare profile, `.edge-harmony-ng\` next to the app, named harmony-ng. Your own browser profiles are never used. Add-ons, sync and Edge's automatic sign-in (`--disable-features=msImplicitSignin`) are off, so no account is attached and no welcome pages or second window open. Delete the folder any time; it's recreated on the next start.
 - `web/` holds the window. `web/vendor/harmony-remote-ng/` is a copy of the card from [Harmony-NX](https://github.com/DARKFiB3R/harmony-nx) (formerly harmony-remote-ng) (MIT; see `SOURCE.txt` there).
 - `github_watch.py` is the GitHub watcher: conditional REST requests with the token from `gh auth token --user DARKFiB3R`, the rules that decide what's an alert, and `github.sqlite`. Start with `--no-github` to turn it off.
 - `screen_map.py` is the screen map, and `backups.py` the Hub and 950 backups (see above).

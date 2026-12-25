@@ -174,12 +174,14 @@ function header() {
   const ok = me.verified ? `reading as <b>${esc(me.verified)}</b> ✓` : `reading as <b>${esc(me.user)}</b>`;
   const when = me.checking ? 'checking…' : me.last_check ? `checked ${ago(me.last_check)} ago` : 'not checked yet';
   $('gh-who').innerHTML = `${ok} · <b>${esc(me.upstream)}</b> · ${when}${me.next_check && !me.checking ? ` · next ${new Date(me.next_check * 1000).toTimeString().slice(0, 5)}` : ''}${core ? ` · ${core.remaining} of ${core.limit} requests left this hour` : ''}`;
+  $('gh-who').title = $('gh-who').textContent;
   $('gh-error').hidden = !me.error;
   $('gh-error').textContent = me.error ? `GitHub: ${me.error}` : '';
   const n = view.unread;
   $('gh-count').hidden = !n;
   $('gh-count').textContent = n;
   document.title = n ? `(${n}) 950 PC Control` : '950 PC Control';
+  if (!drawRepos.drawnFor && meInfo().upstream) { drawRepos.drawnFor = 1; drawRepos(); }   // now the fork is known
   for (const b of $('gh-tabs').querySelectorAll('button')) {
     b.setAttribute('aria-selected', b.dataset.sub === sub ? 'true' : 'false');
     if (b.dataset.sub === 'you') b.innerHTML = `For you${n ? ` <span class="count">${n}</span>` : ''}`;
@@ -225,11 +227,149 @@ function notify(events, afterGap) {
     const n = new Notification(e.number ? `#${e.number} ${e.text}` : e.text, { body: e.title || '', tag: `gh-${e.id || 'gap'}`, silent: false });
     n.onclick = () => {
       window.focus();
-      if (e.url) post('/api/gh/open', { url: e.url, id: e.id }).catch(() => {});
+      if (e.url) openLink(e.url, e.id);
       selectTab('github'); sub = e.url ? 'you' : 'timeline'; draw();
       n.close();
     };
   }
+}
+
+// ------------------------------------------------------------------ the GitHub pane
+// In PC Control's own window (host/PCControlHost.exe), GitHub is a second view inside the
+// window, placed over #gh-pane: this page tells the window where the pane is and what to
+// open, and the window says what GitHub is showing. GitHub runs there as in any browser tab.
+// In a plain browser window there's no such view, and GitHub links open in your browser.
+const host = window.chrome?.webview || null;
+const linksHere = () => localStorage.getItem('gh-links') !== 'browser';
+let ghPage = null;          // what the pane shows (null: nothing yet)
+let ghBack = false;
+let askUrl = null;          // a non-GitHub link the pane asked about
+
+function paneState() {
+  const open = !!ghPage;
+  $('gh-pane-empty').hidden = open;
+  $('gh-pane-back').hidden = !open || !ghBack;
+  for (const id of ['gh-pane-browser', 'gh-pane-close']) $(id).hidden = !open;
+  $('gh-ask').hidden = !askUrl;
+  sendBox();
+}
+
+// Where the pane is, so the window can put GitHub exactly there (and hide it when it isn't showing).
+function sendBox() {
+  if (!host) return;
+  const r = $('gh-pane').getBoundingClientRect();
+  const visible = !!ghPage && !$('tab-github').hidden && !$('gh-pane-panel').classList.contains('closed') && r.height > 40;
+  host.postMessage({ type: 'pane', x: r.left + 1, y: r.top + 1, w: r.width - 2, h: r.height - 2, dpr: devicePixelRatio, visible });
+}
+
+function openInPane(url) {
+  if (!host) { post('/api/gh/open', { url }).catch((err) => log('warn', err.message)); return; }
+  ghPage = url;
+  host.postMessage({ type: 'open', url });
+  paneState();
+}
+
+function openLink(url, id) {
+  const here = linksHere() && !!host;
+  post('/api/gh/open', { url, id, in_pane: here }).catch((err) => log('warn', err.message));
+  if (here) { selectTab('github'); openInPane(url); }
+}
+
+// ---- repo shortcuts above the pane: Harmony-NG, your fork, and any you add (kept in this window)
+const meInfo = () => view?.me || {};
+const homeRepo = () => meInfo().fork || meInfo().upstream || 'Harmony-NG/harmony-ng';
+let addingRepo = false;
+
+function repos() {
+  const saved = JSON.parse(localStorage.getItem('gh-repos') || 'null');
+  if (saved) return saved;
+  return [...new Set([meInfo().upstream || 'Harmony-NG/harmony-ng', meInfo().fork].filter(Boolean))];
+}
+const saveRepos = (list) => localStorage.setItem('gh-repos', JSON.stringify(list));
+
+function drawRepos() {
+  const box = $('gh-repos');
+  if (!box) return;
+  const list = repos();
+  box.innerHTML = list.map((r) => `<span class="gh-repo"><button class="btn" data-repo="${esc(r)}" title="Open ${esc(r)} below">${esc(r)}</button><button class="x" data-drop="${esc(r)}" title="Remove ${esc(r)} from these shortcuts">×</button></span>`).join('')
+    + (addingRepo
+      ? '<input id="gh-repo-new" class="txt" placeholder="owner/repo or a GitHub link" size="28"><button class="btn" id="gh-repo-save">Add</button><button class="link" id="gh-repo-cancel">Cancel</button><span class="hint" id="gh-repo-err"></span>'
+      : '<button class="link" id="gh-repo-add">+ Add repo</button>');
+  const homeName = homeRepo();
+  $('gh-pane-home').textContent = homeName === (meInfo().upstream || 'Harmony-NG/harmony-ng') ? 'Open Harmony-NG on GitHub' : `Open your fork, ${homeName}, on GitHub`;
+  if (addingRepo) $('gh-repo-new').focus();
+}
+
+function addRepo() {
+  const raw = $('gh-repo-new').value.trim();
+  const m = raw.match(/^(?:https?:\/\/github\.com\/)?([A-Za-z0-9-]+\/[A-Za-z0-9._-]+?)(?:\.git)?(?:[/?#].*)?$/);
+  if (!m) { $('gh-repo-err').textContent = 'type owner/repo, like Harmony-NG/harmony-ng'; return; }
+  const list = repos();
+  if (!list.some((r) => r.toLowerCase() === m[1].toLowerCase())) list.push(m[1]);
+  saveRepos(list);
+  addingRepo = false;
+  drawRepos();
+}
+
+function repoClick(e) {
+  const t = e.target.closest('button');
+  if (!t) return;
+  if (t.dataset.repo) openInPane(`https://github.com/${t.dataset.repo}`);
+  else if (t.dataset.drop) { saveRepos(repos().filter((r) => r !== t.dataset.drop)); drawRepos(); }
+  else if (t.id === 'gh-repo-add') { addingRepo = true; drawRepos(); }
+  else if (t.id === 'gh-repo-save') addRepo();
+  else if (t.id === 'gh-repo-cancel') { addingRepo = false; drawRepos(); }
+}
+
+function showLinksSetting() {
+  for (const b of $('gh-links').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.v === (linksHere() ? 'here' : 'browser')));
+}
+
+function initPane() {
+  if (!host) {
+    $('gh-pane-empty').querySelector('.hint').textContent = 'GitHub shows here in PC Control\'s own window. This window is a plain browser window, so GitHub opens in your browser instead.';
+    $('gh-links').hidden = true;
+  }
+  host?.addEventListener('message', (e) => {
+    const m = e.data || {};
+    if (m.type === 'gh') {
+      if (!m.url || m.url === 'about:blank') return;
+      ghPage = m.url;
+      ghBack = !!m.canGoBack;
+      $('gh-pane-title').textContent = (m.title || '').replace(/ · GitHub$/, '');
+      paneState();
+    } else if (m.type === 'askExternal') {
+      askUrl = m.url;
+      $('gh-ask-url').textContent = m.url;
+      paneState();
+    } else if (m.type === 'ghFailed') {
+      post('/api/note', { level: 'warn', text: `GitHub pane: the view stopped (${m.kind}); open a page to start it again` }).catch(() => {});
+    }
+  });
+  host?.postMessage({ type: 'hello' });
+  new ResizeObserver(sendBox).observe($('gh-pane'));
+  new MutationObserver(sendBox).observe($('tab-github'), { attributes: true, attributeFilter: ['hidden'] });
+  new MutationObserver(sendBox).observe($('gh-pane-panel'), { attributes: true, attributeFilter: ['class'] });
+  addEventListener('resize', sendBox);
+  matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener?.('change', sendBox);   // moved to another monitor
+  document.addEventListener('scroll', sendBox, true);     // a list above the pane scrolling moves it
+  $('gh-pane-home').onclick = () => openInPane(`https://github.com/${homeRepo()}`);
+  $('gh-repos').addEventListener('click', repoClick);
+  $('gh-repos').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.id === 'gh-repo-new') addRepo(); if (e.key === 'Escape') { addingRepo = false; drawRepos(); } });
+  drawRepos();
+  $('gh-pane-back').onclick = () => host?.postMessage({ type: 'back' });
+  $('gh-pane-browser').onclick = () => post('/api/gh/open', { url: ghPage }).catch((err) => log('warn', err.message));
+  $('gh-pane-close').onclick = () => { ghPage = null; ghBack = false; host?.postMessage({ type: 'close' }); $('gh-pane-title').textContent = ''; paneState(); };
+  $('gh-ask-open').onclick = () => { host?.postMessage({ type: 'external', url: askUrl }); askUrl = null; paneState(); };
+  $('gh-ask-cancel').onclick = () => { askUrl = null; paneState(); };
+  $('gh-links').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-v]');
+    if (!b) return;
+    localStorage.setItem('gh-links', b.dataset.v);
+    showLinksSetting();
+  });
+  showLinksSetting();
+  paneState();
 }
 
 // ------------------------------------------------------------------ wiring
@@ -247,6 +387,7 @@ export function initGitHub(deps) {
     showAlertsSwitch();
   };
   showAlertsSwitch();
+  initPane();
   $('gh-tabs').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-sub]');
     if (b) { sub = b.dataset.sub; $('gh-body').scrollTop = 0; draw(); }
@@ -260,7 +401,7 @@ export function initGitHub(deps) {
     const link = e.target.closest('[data-url]');
     if (link && link.dataset.url && link.dataset.url !== 'null') {
       e.preventDefault();
-      post('/api/gh/open', { url: link.dataset.url, id: link.dataset.id ? Number(link.dataset.id) : undefined }).catch((err) => log('warn', err.message));
+      openLink(link.dataset.url, link.dataset.id ? Number(link.dataset.id) : undefined);
       return;
     }
     const tl = e.target.closest('#gh-tl button');

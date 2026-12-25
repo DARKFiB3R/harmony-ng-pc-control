@@ -158,6 +158,7 @@
           <button class="btn" id="gh-check">↻ Check now</button>
           <span class="seg" data-setting="github"><button data-v="1m">Every 1 min</button><button data-v="5m">5 min</button><button data-v="off">Off</button></span>
           <button class="btn" id="gh-alerts" aria-pressed="false">Desktop alerts <i class="sw"></i></button>
+          <span class="seg" id="gh-links" title="Where GitHub links open"><button data-v="here">Links open here</button><button data-v="browser">In your browser</button></span>
         </div>
       </div>
       <div class="gh-error" id="gh-error" hidden></div>
@@ -171,6 +172,21 @@
         <button data-sub="issues">Issues</button>
       </nav>
       <div class="gh-body" id="gh-body"><p class="dimc">Waiting for the first check…</p></div>
+      <div class="panel gh-pane-panel" id="gh-pane-panel">
+      <h3>GitHub <span class="gh-pane-head"><span class="gh-pane-title" id="gh-pane-title"></span><button class="link" id="gh-pane-back" hidden>‹ Back</button><button class="link" id="gh-pane-browser" hidden>Open in browser</button><button class="link" id="gh-pane-close" hidden>Close</button></span></h3>
+      <div class="gh-repos" id="gh-repos"></div>
+      <div class="gh-ask" id="gh-ask" hidden>Open this link in your browser? <span class="gh-ask-url" id="gh-ask-url"></span>
+        <button class="btn gh-open" id="gh-ask-open">Open in browser</button><button class="link" id="gh-ask-cancel">Cancel</button></div>
+      <div class="gh-pane" id="gh-pane">
+        <div class="gh-pane-empty" id="gh-pane-empty">
+          <p><button class="btn gh-open" id="gh-pane-home">Open Harmony-NG on GitHub</button></p>
+          <p class="hint">GitHub shows here, in the app, as in any browser. Sign in once to comment and review.</p>
+          <details class="howto"><summary>Is signing in here safe?</summary>
+            <p class="hint">Yes, as safe as Edge: the pane is Microsoft's WebView2, the browser engine inside Edge, and GitHub runs in it unchanged. Your password and codes go straight to GitHub; PC Control never sees them. The sign-in is kept in this app's own folder (<code>.webview</code>), not your browser, with no Microsoft account, no sync and no saved passwords. Links to other sites ask first, then open in your normal browser.</p>
+          </details>
+        </div>
+      </div>
+      </div>
     </div>
   </section>
 </main>

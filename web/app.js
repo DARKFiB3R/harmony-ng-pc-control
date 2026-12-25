@@ -881,8 +881,11 @@ function selectTab(name) {
 }
 document.querySelector('.tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) selectTab(b.dataset.tab); });
 selectTab(['github', 'backups'].includes(localStorage.getItem('tab')) ? localStorage.getItem('tab') : 'remote');
-initGitHub({ post, log, selectTab });
-initBackups({ post, log, selectTab, token: TOKEN });
+// A fault in a side tab must never stop the remote from loading.
+for (const [name, init] of [['GitHub', () => initGitHub({ post, log, selectTab })],
+  ['Backups', () => initBackups({ post, log, selectTab, token: TOKEN })]]) {
+  try { init(); } catch (e) { log('error', `${name} tab: ${e.message}`); console.error(e); }
+}
 
 // Keyboard: the remote's keys while the window has focus and the Remote tab is showing.
 const KB = { a: ['Activities', 364], d: ['Devices', 102], ArrowUp: ['Up', 103], ArrowDown: ['Down', 108],

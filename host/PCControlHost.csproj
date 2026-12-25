@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- 950 PC Control's window: PC Control's page, with GitHub embedded in its GitHub pane.
+       .NET Framework 4.8 is part of Windows 10 and 11, so the built program needs nothing
+       installed besides the WebView2 runtime, which comes with Edge. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <AssemblyName>PCControlHost</AssemblyName>
+    <RootNamespace>PCControlHost</RootNamespace>
+    <ApplicationIcon>..\web\icon.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <PlatformTarget>x64</PlatformTarget>
+    <!-- Packages are pinned and checked against the hashes in packages.lock.json. -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RestoreLockedMode Condition="Exists('packages.lock.json')">true</RestoreLockedMode>
+    <OutDir>out\</OutDir>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <Product>950 PC Control</Product>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="[1.0.4370.26]" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="[1.0.3]" PrivateAssets="all" />
+  </ItemGroup>
+</Project>
