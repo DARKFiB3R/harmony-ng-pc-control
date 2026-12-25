@@ -1,4 +1,4 @@
-"""LZO1X and the lzop container, in pure Python, for 950 PC Control.
+"""LZO1X and the lzop container, in pure Python, for ng-pc.
 
 The 950 compresses each screen with BusyBox `lzop -1` (about 20-40 ms of its
 CPU, against 130-190 ms for gzip). Python's standard library has no LZO, so the

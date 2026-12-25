@@ -1,4 +1,4 @@
-// 950 PC Control's window. It shows PC Control's page (served by pc_control.py on 127.0.0.1)
+// ng-pc's window. It shows PC Control's page (served by pc_control.py on 127.0.0.1)
 // and, inside the GitHub tab's pane, GitHub itself: a second WebView2 view that is part of
 // this window, placed over the pane. GitHub runs there as an ordinary top-level page, exactly
 // as in an Edge tab, so nothing about GitHub is changed or worked around.
@@ -28,7 +28,7 @@ namespace PCControlHost
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
         static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
 
-        public const string AppId = "DARKFiB3R.950PCControl";
+        public const string AppId = "DARKFiB3R.ngpc";
 
         [STAThread]
         static void Main(string[] args)
@@ -41,7 +41,7 @@ namespace PCControlHost
             }
             if (url == null || !url.StartsWith("http://127.0.0.1:"))
             {
-                MessageBox.Show("Start 950 PC Control with pc_control.py (or its Start menu shortcut).", "950 PC Control");
+                MessageBox.Show("Start ng-pc with ng-pc.cmd (or its Start menu shortcut).", "ng-pc");
                 return;
             }
             data = data ?? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", ".webview");
@@ -54,6 +54,7 @@ namespace PCControlHost
 
     sealed class MainForm : Form
     {
+        const string Title = "ng\u00b7pc";     // shown in the title bar (the dot written as an escape)
         readonly string startUrl, dataFolder, origin;
         readonly WebView2 ui = new WebView2 { Dock = DockStyle.Fill };
         readonly WebView2 gh = new WebView2 { Visible = false };
@@ -64,7 +65,7 @@ namespace PCControlHost
             startUrl = url;
             dataFolder = data;
             origin = new Uri(url).GetLeftPart(UriPartial.Authority);
-            Text = "950 PC Control";
+            Text = Title;
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             BackColor = Color.FromArgb(0x12, 0x14, 0x19);
             ui.DefaultBackgroundColor = BackColor;
@@ -108,7 +109,7 @@ namespace PCControlHost
             u.Settings.IsStatusBarEnabled = false;
             u.Settings.IsPasswordAutosaveEnabled = false;
             u.Settings.IsGeneralAutofillEnabled = false;
-            u.DocumentTitleChanged += (s, e) => Text = string.IsNullOrEmpty(u.DocumentTitle) ? "950 PC Control" : u.DocumentTitle;
+            u.DocumentTitleChanged += (s, e) => Text = string.IsNullOrEmpty(u.DocumentTitle) ? Title : u.DocumentTitle;
             u.WebMessageReceived += FromPage;
             u.NavigationStarting += (s, e) =>
             {

@@ -1,4 +1,4 @@
-// 950 PC Control window: your Harmony remote art, with the 950's live screen in
+// ng-pc window: your Harmony remote art, with the 950's live screen in
 // its LCD and a debug console beside it. Talks only to the local bridge
 // (pc_control.py), which owns the SSH sessions to the remote.
 import './vendor/harmony-remote-ng/harmony-remote-ng-card.js';

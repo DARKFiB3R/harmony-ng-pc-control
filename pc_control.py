@@ -1,4 +1,4 @@
-"""950 PC Control: drive the Harmony Elite 950 from this PC's mouse and keyboard.
+"""ng-pc (Harmony-NG PC Control): drive the Harmony Elite 950 from this PC's mouse and keyboard.
 
     py -3.13 pc_control.py            open the window (Edge or Chrome app window)
     py -3.13 pc_control.py --sim      same, against a simulated 950 (no hardware)
@@ -1649,8 +1649,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     ctl.log("info", f"made {lnk}")
                 elif body.get("op") == "remove":
                     lnk.unlink(missing_ok=True)
+                    for n in OLD_SHORTCUT_NAMES:
+                        (lnk.parent / n).unlink(missing_ok=True)
                     ctl.log("info", f"removed {lnk}")
-                return self._send(200, {"exists": lnk.is_file(), "path": str(lnk)})
+                old = any((lnk.parent / n).is_file() for n in OLD_SHORTCUT_NAMES)
+                return self._send(200, {"exists": lnk.is_file() or old, "path": str(lnk)})
             if path == "/api/reconnect":
                 ctl.reconnect()
                 return self._send(200, {"ok": True})
@@ -1808,7 +1811,8 @@ def open_window(url):
                       "--disable-features=msImplicitSignin"])
 
 
-SHORTCUT_NAME = "950 PC Control.lnk"
+SHORTCUT_NAME = "ng-pc.lnk"
+OLD_SHORTCUT_NAMES = ("950 PC Control.lnk", "ng\u00b7pc.lnk")    # earlier names: replaced by the new one
 
 
 def shortcut_path():
@@ -1842,11 +1846,13 @@ def make_shortcut():
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if r.returncode != 0 or not path.is_file():
         raise ValueError("couldn't make the shortcut: " + (r.stderr.strip().splitlines() or ["unknown error"])[-1])
+    for old in OLD_SHORTCUT_NAMES:                 # the app's earlier name: one entry, not two
+        (path.parent / old).unlink(missing_ok=True)
     return path
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="950 PC Control")
+    ap = argparse.ArgumentParser(description="ng-pc")
     ap.add_argument("--port", type=int, default=8950)
     ap.add_argument("--sim", action="store_true", help="use a simulated 950 (sim950.py)")
     ap.add_argument("--no-window", action="store_true", help="don't open a window; print the URL")
@@ -1905,7 +1911,7 @@ def main(argv=None):
     if not args.no_github:
         Handler.gh = github_watch.Watcher(bus.publish, lambda: ctl.settings.get("github", "1m"), ctl.log)
         threading.Thread(target=Handler.gh.run, daemon=True).start()
-    print(f"950 PC Control{' (simulated 950)' if args.sim else ''}: {url}", flush=True)
+    print(f"ng-pc{' (simulated 950)' if args.sim else ''}: {url}", flush=True)
     if not args.no_window:
         open_window(url)
     try:

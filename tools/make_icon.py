@@ -1,6 +1,6 @@
 """Draws the app's icon, web/icon.ico, used by the window and the Start menu shortcut.
 
-From 48 px up it's ng·pc on one line: white letters with an orange middle dot, after the
+From 48 px up it's "ng", a middle dot, "pc" on one line: white letters with an orange middle dot, after the
 Harmony-NG h·ng mark (alexdelprete/ha-harmony-ng, MIT). At 16-32 px (title bars, small Start
 menu entries) one line would leave about 3 px per letter, so those sizes show "ng" over "pc"
 with the dot, on a dark rounded tile that reads on light and dark title bars.
@@ -83,7 +83,7 @@ def main(font_path):
     big = one_line(font_path, fitted_scale(font_path), 1024)
     frames = [stacked(font_path, s) for s in SMALL] + [big.resize((s, s), Image.LANCZOS) for s in LARGE]
     frames[-1].save(ROOT / "web" / "icon.ico", sizes=[f.size for f in frames], append_images=frames[:-1])
-    print("wrote web/icon.ico: stacked at", ", ".join(map(str, SMALL)), "px; ng·pc at", ", ".join(map(str, LARGE)), "px")
+    print("wrote web/icon.ico: stacked at", ", ".join(map(str, SMALL)), "px; one line at", ", ".join(map(str, LARGE)), "px")
 
 
 if __name__ == "__main__":

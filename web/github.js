@@ -180,7 +180,7 @@ function header() {
   const n = view.unread;
   $('gh-count').hidden = !n;
   $('gh-count').textContent = n;
-  document.title = n ? `(${n}) 950 PC Control` : '950 PC Control';
+  document.title = n ? `ng\u00b7pc \u00b7 Notifications: ${n}` : 'ng\u00b7pc';   // the unread GitHub alerts
   if (!drawRepos.drawnFor && meInfo().upstream) { drawRepos.drawnFor = 1; drawRepos(); }   // now the fork is known
   for (const b of $('gh-tabs').querySelectorAll('button')) {
     b.setAttribute('aria-selected', b.dataset.sub === sub ? 'true' : 'false');

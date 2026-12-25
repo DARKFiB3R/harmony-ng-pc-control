@@ -1,4 +1,4 @@
-"""Tests for 950 PC Control's host side: py -3.13 -B test_pc_control.py"""
+"""Tests for ng-pc's host side: py -3.13 -B test_pc_control.py"""
 
 import io
 import random
@@ -618,7 +618,7 @@ class StartMenuShortcut(unittest.TestCase):
                 lnk = pc.make_shortcut()
             finally:
                 del os.environ["PCC_SHORTCUT_DIR"]
-            self.assertEqual(lnk.name, "950 PC Control.lnk")
+            self.assertEqual(lnk.name, "ng-pc.lnk")
             out = subprocess.run(["powershell", "-NoProfile", "-Command",
                                   "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:L); "
                                   "$s.TargetPath; $s.Arguments; $s.WorkingDirectory; $s.IconLocation"],

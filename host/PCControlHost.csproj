@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- 950 PC Control's window: PC Control's page, with GitHub embedded in its GitHub pane.
+  <!-- ng-pc's window: PC Control's page, with GitHub embedded in its GitHub pane.
        .NET Framework 4.8 is part of Windows 10 and 11, so the built program needs nothing
        installed besides the WebView2 runtime, which comes with Edge. -->
   <PropertyGroup>
@@ -18,7 +18,7 @@
     <RestoreLockedMode Condition="Exists('packages.lock.json')">true</RestoreLockedMode>
     <OutDir>out\</OutDir>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
-    <Product>950 PC Control</Product>
+    <Product>ng-pc</Product>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="[1.0.4370.26]" />

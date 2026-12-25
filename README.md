@@ -1,8 +1,8 @@
-# 950 PC Control
+# ng·pc
 
 This is a desktop app for a Harmony Elite 950 running [Harmony-NG](https://github.com/Harmony-NG/harmony-ng), the open firmware for Logitech Harmony Hubs and remotes, allowing you (or an AI agent) to see the remote's exact screen on your PC and drive it with your mouse and keyboard, or from the command line, over the remote's USB Ethernet connection. It runs in its own Edge window and talks to Harmony-NG's input automation service on the remote.
 
-<img width="880" height="1145" alt="950 PC Control" src="docs/screenshot.png" />
+<img width="880" height="1145" alt="ng·pc" src="docs/screenshot.png" />
 
 The window displays your remote hardware using [Harmony-NX](https://github.com/DARKFiB3R/harmony-nx) (Gloss or Flat body, Shaded or Flat buttons), with the 950's live screen in its LCD at real size (240×320), and a debug console beside it. The console has three tabs: **Remote** (the controls below), **GitHub** (harmony-ng PRs, CI, reviews and releases, with alerts; see [The GitHub tab](#the-github-tab)) and **Backups** (the Hub's settings and the 950's files, saved on this PC; see [Backups](#backups)).
 
@@ -18,13 +18,13 @@ The window displays your remote hardware using [Harmony-NX](https://github.com/D
 
 ## Running it
 
-Double-click **`PC Control.cmd`**, or:
+Double-click **`ng-pc.cmd`**, or:
 
 ```powershell
 py -3.13 pc_control.py
 ```
 
-To start it from the Start menu or the taskbar, press **Add to Start menu** in the Control panel, then right-click **950 PC Control** in Start and choose Pin to Start or Pin to taskbar. Windows offers neither for a shortcut to the `.cmd` file. Started that way there's no console window, and the app's output goes to `pc-control.log`.
+To start it from the Start menu or the taskbar, press **Add to Start menu** in the Control panel, then right-click **ng-pc** in Start and choose Pin to Start or Pin to taskbar. Windows offers neither for a shortcut to the `.cmd` file. Started that way there's no console window, and the app's output goes to `pc-control.log`.
 
 ### Building the window
 
