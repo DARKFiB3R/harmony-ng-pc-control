@@ -8,6 +8,12 @@ name: Release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to retry (vMAJOR.MINOR.PATCH)
+        type: string
+        required: true
 
 permissions: {}          # nothing by default; the job asks for exactly what it needs
 
@@ -19,7 +25,7 @@ jobs:
       id-token: write        # sign the provenance (Sigstore, keyless)
       attestations: write    # store it with the repo
     env:
-      TAG: ${{ github.ref_name }}   # used through the environment only, never pasted into a script
+      TAG: ${{ inputs.tag || github.ref_name }}   # used through the environment only, never pasted into a script
     steps:
       - name: Check the tag is a version
         shell: pwsh
@@ -28,6 +34,7 @@ jobs:
       # Actions are pinned to full commit SHAs (a tag can be moved; a commit can't).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
+          ref: refs/tags/${{ env.TAG }}
           persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0   # v7.1.0
@@ -92,7 +99,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:TAG (Get-ChildItem dist/*).FullName --title "ng-pc $env:TAG" --notes @"
+          gh release create $env:TAG --verify-tag (Get-ChildItem dist/*).FullName --title "ng-pc $env:TAG" --notes @"
           Download and double-click **install-ng-pc.exe**. It verifies the release ZIP before installing ng-pc for your Windows user.
 
           Built on GitHub from this tag's source, with signed build provenance. To check it yourself:
