@@ -197,18 +197,36 @@ namespace PCControlHost
             switch (Field(json, "type"))
             {
                 case "hello":
-                    ToPage("{\"type\":\"host\",\"version\":\"1.0\"}");
+                    ToPage("{\"type\":\"host\",\"version\":\"1.0\",\"pickShotsFolder\":true}");
                     TellPage();
                     break;
                 case "pane":      // where the pane is, in the page's CSS pixels
                     paneWanted = Field(json, "visible") == "true";
                     PlacePane(Num(json, "x"), Num(json, "y"), Num(json, "w"), Num(json, "h"), Num(json, "dpr"));
                     break;
+                case "pickShotsFolder":
+                    // Open the modal picker after returning from the WebView message callback.
+                    BeginInvoke(new Action(() => PickShotsFolder(Field(json, "folder"))));
+                    break;
                 case "open": OpenGitHub(Field(json, "url")); break;
                 case "back": if (gh.CoreWebView2?.CanGoBack == true) gh.CoreWebView2.GoBack(); break;
                 case "reload": gh.CoreWebView2?.Reload(); break;
                 case "close": gh.CoreWebView2?.Navigate("about:blank"); break;
                 case "external": OpenInBrowser(Field(json, "url")); break;
+            }
+        }
+
+        void PickShotsFolder(string folder)
+        {
+            try
+            {
+                var path = ScreenshotFolderPicker.Show(Handle, folder);
+                if (path != null)
+                    ToPage("{\"type\":\"shotsFolder\",\"folder\":" + Json(path) + "}");
+            }
+            catch (System.Runtime.InteropServices.COMException ex)
+            {
+                ToPage("{\"type\":\"shotsFolderError\",\"message\":" + Json("Could not open the folder picker: " + ex.Message) + "}");
             }
         }
 

@@ -10,8 +10,10 @@ drags and key presses to it through the input automation service in
 
 This bridge owns two persistent SSH sessions to the 950 (192.168.2.1 over USB
 Ethernet): one runs input actions through `/tmp/ui_inject`, the other watches
-the screen. Nothing is written to the remote. The helper must already be
-installed with `python 950ui.py install` (tools/remote_automation).
+the screen. Nothing is written to the remote, except ng-pc's small input helper,
+which Setup installs in /tmp with an md5 check (setup_check.py) when the user
+presses Install, and puts back after the remote restarts. A remote whose firmware
+has no automation service is shown view only.
 
 The screen is mirrored by fingerprint: the watcher hashes the displayed
 framebuffer page on the 950 (MD5, ~10-20 ms of its CPU) and sends the page,
@@ -44,6 +46,7 @@ import backups
 import github_watch
 import hub_discovery
 import screen_map
+import setup_check
 import lzo1x
 
 HERE = Path(__file__).resolve().parent
@@ -55,11 +58,19 @@ FRAME_BYTES = W * H * 2
 
 HOST = "root@192.168.2.1"
 PC_IP = "192.168.2.2"     # ARES's side of the USB Ethernet link
-SSH = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "LogLevel=ERROR",
-       "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3",
-       "-o", "UserKnownHostsFile=~/.ssh/harmony_ng_known_hosts", "-o", "StrictHostKeyChecking=yes",
-       "-i", os.path.expanduser("~/.ssh/harmony_owner_ed25519"), "-o", "IdentitiesOnly=yes",
-       "-c", "chacha20-poly1305@openssh.com", HOST, "sh"]
+def ssh_argv(key_path, shell=True):
+    """SSH to the remote with Harmony-NG's owner key. The remote's host key is checked against
+    Harmony-NG's own records (harmony_ng_known_hosts_remotes, then the older harmony_ng_known_hosts).
+    A remote never seen before is recorded on first use: it answers over its own USB cable,
+    which Harmony-NG's tools treat as trusted too. A changed key stops the connection, and
+    Setup explains it and offers to trust the new one."""
+    hosts = " ".join('"' + str(p).replace("\\", "/") + '"' for p in setup_check.known_hosts_files())
+    argv = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "LogLevel=ERROR",
+            "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3",
+            "-o", f"UserKnownHostsFile={hosts}", "-o", "StrictHostKeyChecking=accept-new",
+            "-i", key_path, "-o", "IdentitiesOnly=yes",
+            "-c", "chacha20-poly1305@openssh.com", HOST]
+    return argv + ["sh"] if shell else argv
 
 # Same key map and rules as tools/remote_automation/950ui.py.
 KEYS = {
@@ -96,20 +107,32 @@ MAP_STEPS = ("activities", "activity-commands", "numpad", "favorites", "gestures
              "colour-themes", "wallpaper", "theme-schedule", "day-theme", "night-theme")
 MAX_DEVICES = 64     # Map the UI opens device pages 1, 2, 3... until the remote refuses one, at most this many
 DEFAULT_SETTINGS = {"body": "gloss", "buttons": "shaded", "moving": "2fps", "idle": "2s", "github": "1m", "predict": "line", "trail": "on",
-                    "hub_address": "", "backup_root": "", "backup_hub": "daily", "backup_950": "weekly+changes", "backup_950_size": "most"}
+                    "hub_address": "", "backup_root": "", "github_user": "", "backup_hub": "daily", "backup_950": "weekly+changes", "backup_950_size": "most",
+                    # Setup: the key file the user picked ("" = find Harmony-NG's), whether the welcome
+                    # setup has been seen, the steps left for later (comma list), and whether ng-pc may
+                    # put its helper back on the remote by itself (yes once the user installed it).
+                    "ssh_key": "", "setup_seen": "", "setup_later": "", "helper_auto": "",
+                    "shot_scale": "1", "shots_dir": ""}   # where screenshots go ("" = shots\ next to the app)
 
 # Shell functions defined once per SSH session (BusyBox ash on the 950).
 # Every reply ends with a sentinel line, so the bridge always knows where a
 # reply stops. Only the watcher's pcc_chk sends binary data: one lzop stream,
 # which is self-delimiting.
 REMOTE_DEFS = r"""
-B=/data/busybox; FB=/sys/class/graphics/fb0; UI=/tmp/ui_inject
+B=/data/busybox; FB=/sys/class/graphics/fb0; UI=/tmp/ui_inject; BUILTIN=no
+# Harmony-NG's USB install puts the automation client in /data (/usr/bin is only a fallback check):
+# use the first whose version matches, and push nothing.
+for f in /data/ui_inject /usr/bin/ui_inject; do
+  [ -x $f ] && [ "$($f version 2>/dev/null)" = remote-ui-automation-v1 ] && { UI=$f; BUILTIN=yes; break; }
+done
 S=$(cat $FB/stride 2>/dev/null); [ -n "$S" ] || S=480
+SVC=0
 pcc_page() { $B dd if=/dev/fb0 bs=$S skip=${1#*,} count=320 2>/dev/null; }
 pcc_hello() {
   v=$($UI version 2>/dev/null); m=$($B md5sum $UI 2>/dev/null); u=$($B pidof remote_ui)
   l=no; $B --list 2>/dev/null | $B grep -qx lzop && l=yes
-  echo "HELLO stride=$S pan=$(cat $FB/pan) version=$v helper=${m%% *} ui_pid=$u lzop=$l $(pcc_info)"
+  pcc_svc >/dev/null
+  echo "HELLO stride=$S pan=$(cat $FB/pan) version=$v helper=${m%% *} ui_pid=$u lzop=$l service=$SVC builtin=$BUILTIN $(pcc_info)"
   echo "@@END"
 }
 pcc_info() {
@@ -120,15 +143,23 @@ pcc_info() {
 pcc_conf() { echo "CONF $(pcc_info)"; echo "@@END"; }
 pcc_rf() { cat /data/remote_rf_config.json 2>/dev/null; echo; echo "@@END"; }
 pcc_irq() { echo "IRQ $($B sed -n '/musb/{p;q}' /proc/interrupts)"; echo "@@END"; }
+pcc_svc() { n=$($B grep -cF '@harmony-ng.remote-input.v1' /proc/net/unix 2>/dev/null); SVC=${n:-0}; echo $SVC; }
+# The remote's state from its automation service. Without the service or the helper (firmware
+# without it, or a helper not installed yet) the screen is still mirrored: view only. SVC is
+# looked up once per session (pcc_hello), so a frame check costs no extra process.
+pcc_ust() {
+  if [ "$SVC" != 0 ] && [ -x $UI ]; then $UI state 2>&1
+  else echo '{"ok":true,"status":"state","screen_on":true,"settled":true,"view_only":true}'; fi
+}
 pcc_chk() {
-  st=$($UI state 2>&1); echo "S $st"; echo "C $($B head -n 1 /proc/stat)"
+  st=$(pcc_ust); echo "S $st"; echo "C $($B head -n 1 /proc/stat)"
   case "$st" in *'"screen_on":true'*) ;; *) echo "@@END"; return ;; esac
   p=$(cat $FB/pan); h=$(pcc_page $p | $B md5sum); h=${h%% *}
   if [ "$h" = "$1" ]; then echo "H $h $p"
   else echo "F $h $p"; pcc_page $p | $B lzop -1 -c; echo; echo "P $(cat $FB/pan)"; fi
   echo "@@END"
 }
-pcc_state() { echo "S $($UI state 2>&1)"; echo "@@END"; }
+pcc_state() { echo "S $(pcc_ust)"; echo "@@END"; }
 pcc_do() { $UI "$@" 2>&1; echo "@@RC $?"; }
 pcc_run() { rf=; [ "$1" = --rf ] && { rf=--rf; shift; }; printf '%s\n' "$@" | $UI $rf run 2>&1; echo "@@RC $?"; }
 pcc_log() { $B tail -n $1 /tmp/remote_ui.log 2>&1; echo "@@END"; }
@@ -205,6 +236,7 @@ class Channel:
         self.proc = None
         self.out = None
         self.lock = threading.Lock()
+        self.hostkey_refused = False   # ssh refused the remote's host key (a different or re-flashed remote)
 
     def open(self, timeout=20):
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
@@ -221,6 +253,8 @@ class Channel:
         for raw in iter(pipe.readline, b""):
             text = raw.decode("utf-8", "replace").strip()
             if text:
+                if "Host key verification failed" in text or "IDENTIFICATION HAS CHANGED" in text:
+                    self.hostkey_refused = True
                 self.log("warn", f"{self.name}: {text}")
 
     def send(self, text):
@@ -540,6 +574,10 @@ class Controller:
         except (OSError, ValueError):
             pass
         self.rf = False          # never persisted: every start begins with RF keys off
+        self.hostkey_changed = False   # the remote's host key differs from the recorded one (Setup offers to trust it)
+        self.view_only = False         # connected, but no automation service or helper: the screen only
+        self.helper_busy = False       # Setup is installing the helper
+        self.helper_failed_at = None   # when an automatic reinstall last failed (no retry loop)
         self.keep_awake = False
         self.input_on = True
         self.visible = True
@@ -583,6 +621,7 @@ class Controller:
         self.map_last_ok = False
         self.device_names = []        # the remote's devices, in its own order (from the Hub's sync)
         self.needs_activity = set()   # pages Map the UI skipped because no activity was on (by view)
+        self.unsupported = {}   # remote_ui md5 -> Go-to destinations that build refused as destination_unsupported
         self.activity_ready = False   # ...and you're on one of them now, so they can be mapped
         self.map_stop = threading.Event()
         self.remap_later = None  # the reasons the user put off with Later
@@ -604,6 +643,7 @@ class Controller:
 
     def snapshot(self):
         return {"status": self.status, "hello": self.hello, "settings": self.settings, "rf": self.rf,
+                "default_shots_dir": str(SHOTS),
                 "keep_awake": self.keep_awake, "input_on": self.input_on, "state": self.state,
                 "frame": dict(self.frame_meta, seq=self.frame_seq) if self.frame else None,
                 "map": {k: v for k, v in self.map_status().items() if k != "pages_list"} if self.map else None,
@@ -686,8 +726,16 @@ class Controller:
         if errors:
             for c in chans:
                 c.close()
-            self.set_status("offline", "; ".join(errors) + ". Is the 950 plugged in, with 192.168.2.2 on ARES's USB Ethernet adapter?")
+            time.sleep(0.2)   # let ssh's last stderr line arrive
+            if any(c.hostkey_refused for c in chans):
+                self.hostkey_changed = True
+                self.set_status("hostkey", "This remote's SSH key isn't the one recorded for it. If you re-installed "
+                                           "Harmony-NG on it or plugged in a different remote, open Setup to trust its new key.")
+                self.stop.wait(5)
+                return
+            self.set_status("offline", "; ".join(errors) + ". Is the remote plugged in, with 192.168.2.2 on this PC's USB Ethernet adapter?")
             return
+        self.hostkey_changed = False
         self.inp, self.scr = chans
         try:
             with self.scr.lock:
@@ -712,9 +760,18 @@ class Controller:
             pass
         self.log("info", f"connected in {1000 * (time.monotonic() - t0):.0f} ms: remote_ui PID {hello.get('ui_pid') or '?'}, "
                          f"helper {hello.get('version') or 'missing'}, stride {hello.get('stride')}")
-        if hello.get("version") != HELPER_VERSION:
-            self.set_status("helper", "The input helper isn't on the remote (it lives in /tmp, so a restart removes it). "
-                                      "Run  python 950ui.py install  in tools/remote_automation, then press Reconnect.")
+        self.view_only = hello.get("service") == "0" or hello.get("version") != HELPER_VERSION
+        if hello.get("service") == "0":
+            self.set_status("viewonly", "This remote's firmware has no automation service, so ng-pc shows its screen "
+                                        "but can't press anything. See Control panel › Setup.")
+        elif (hello.get("version") != HELPER_VERSION and hello.get("builtin") != "yes" and setup_check.HELPER_FILE.is_file()
+              and self.settings.get("helper_auto") == "yes" and not self.helper_busy
+              and (self.helper_failed_at is None or time.monotonic() - self.helper_failed_at > 600)):
+            self.log("info", "the input helper isn't on the remote (a restart of the remote removes it): putting it back")
+            threading.Thread(target=self.install_helper, daemon=True).start()
+            self.set_status("helper", "Putting ng-pc's input helper back on the remote…")
+        elif hello.get("version") != HELPER_VERSION:
+            self.set_status("helper", "View only: remote control needs one more step. See Control panel › Setup.")
         elif hello.get("lzop") != "yes":
             self.set_status("nolzop", "/data/busybox has no lzop applet, so the screen can't be mirrored.")
         elif hello.get("stride", "480").isdigit() and int(hello["stride"]) < W * 2:
@@ -737,13 +794,74 @@ class Controller:
     def reconnect(self):
         self.drop("reconnect requested")
 
+    # ---------------- setup
+    def install_helper(self):
+        """Put ng-pc's bundled input helper on the remote, in /tmp: written under a private
+        temporary name, checked against its md5 there, then moved into place (as 950ui.py
+        install does). Then reconnect, so the new helper is used. Returns (ok, message)."""
+        if self.helper_busy:
+            return False, "already installing"
+        if (self.hello or {}).get("builtin") == "yes":
+            return False, "This remote's firmware has remote control built in; nothing to install."
+        self.helper_busy = True
+        try:
+            data = setup_check.helper_bytes()
+            argv = self.argv_factory()
+            argv = (argv[:-1] if argv and argv[-1] == "sh" else argv) + [setup_check.helper_install_script(setup_check.HELPER_MD5)]
+            flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+            p = subprocess.run(argv, input=data, capture_output=True, timeout=60, creationflags=flags)
+            got = p.stdout.decode("utf-8", "replace").split()[:1]
+            if p.returncode != 0 or got != [setup_check.HELPER_MD5]:
+                why = p.stderr.decode("utf-8", "replace").strip()[-200:] or f"exit {p.returncode}"
+                self.log("error", f"helper install failed: {why}")
+                self.helper_failed_at = time.monotonic()
+                return False, f"The remote didn't accept the helper ({why})."
+            self.log("info", f"installed the input helper on the remote ({setup_check.HELPER_MD5})")
+            self.helper_failed_at = None
+            if self.settings.get("helper_auto") != "yes":
+                self.settings["helper_auto"] = "yes"
+                self.save_settings()
+            return True, "Installed and checked."
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            self.log("error", f"helper install failed: {exc}")
+            self.helper_failed_at = time.monotonic()
+            return False, str(exc)
+        finally:
+            self.helper_busy = False
+            self.drop("reconnecting with the new helper")
+
+    def key(self):
+        return setup_check.find_key(chosen=self.settings.get("ssh_key", ""))
+
+    def setup_view(self, backups_runner=None):
+        st = self.settings
+        root = getattr(getattr(backups_runner, "store", None), "root", "") if backups_runner else ""
+        view = setup_check.build({
+            "key": self.key(), "link": self.link_present(), "connected": self.connected, "status": self.status,
+            "hello": dict(self.hello or {}, theme=self.theme or ""), "hostkey_changed": self.hostkey_changed,
+            "helper_version": HELPER_VERSION, "hub_address": st.get("hub_address", ""),
+            "token_set": bool(backups_runner and backups_runner.token_path.exists()),
+            "backup_root": str(root), "backup_root_default": not st.get("backup_root"),
+            "github_user": st.get("github_user", ""),
+            "later": [x for x in st.get("setup_later", "").split(",") if x]})
+        view.update(seen=st.get("setup_seen") == "yes", installing=self.helper_busy)
+        return view
+
+    def trust_new_host_key(self):
+        removed = setup_check.forget_remote_host_key()
+        self.log("info", "forgot the recorded SSH key of 192.168.2.1" + (f" ({', '.join(removed)})" if removed else "")
+                 + "; the next connection records the remote's current key")
+        self.hostkey_changed = False
+        self.drop("trusting the remote's new key")
+        return removed
+
     # ---------------- screen watcher
     def screen_loop(self):
         while not self.stop.is_set():
             timeout = self.next_check_in()
             self.poke.wait(timeout)
             self.poke.clear()
-            if not self.connected or self.status not in ("online",):
+            if not self.connected or self.status not in ("online", "viewonly", "helper"):   # view only still mirrors
                 continue
             if self.in_gesture.is_set():
                 # The gesture's own receipt carries the state, and the automation service
@@ -1146,7 +1264,8 @@ class Controller:
                 if route:
                     steps.append(("go", route[0], int(route[1]) if len(route) > 1 and route[1].isdigit() else 0))
         else:
-            steps = ([("go", d, 0) for d in MAP_STEPS] + [("devices", None, 0), ("swipe", "right", 0)] + [("go", "activities", 0)] +
+            never = self.unsupported.get((self.remote_info or {}).get("ui_md5", ""), set())
+            steps = ([("go", d, 0) for d in MAP_STEPS if d not in never] + [("devices", None, 0), ("swipe", "right", 0)] + [("go", "activities", 0)] +
                      [("swipe", "left", 0)] * 4 + [("swipe", "right", 0)] * 4)
         n, t0, done = len(steps), time.monotonic(), 0
         self.log("info", f"mapping {n} page{'s' if n != 1 else ''}" if keys else
@@ -1364,10 +1483,16 @@ class Controller:
                "settled": (reply or {}).get("settled"), "frames": r.get("frames"),
                "expected_frames": r.get("expected_frames"), "mismatch": r.get("mismatch"),
                "reply": reply}
+        if action.get("kind") == "go" and "destination_unsupported" in f"{status} {detail}":
+            # This build has no such screen and never will: remember it for this remote_ui, and
+            # let the window grey the destination out. Never guess another number for it.
+            md5 = (self.remote_info or {}).get("ui_md5", "")
+            self.unsupported.setdefault(md5, set()).add(action["dest"])
+            row["unsupported"] = True
         self.bus.publish("receipt", row)
         if action.get("quiet_map"):
             self.map_last_ok = status in ("verified", "jumped", "state", "woke")
-            self.map_skipped += not self.map_last_ok
+            self.map_skipped += not self.map_last_ok and not row.get("unsupported")
             if action.get("kind") == "go" and "unavailable" in f"{status} {detail}":
                 self.needs_activity.add(action["dest"].replace("-", "_"))
             return   # Map the UI reports its steps on its own progress line
@@ -1455,6 +1580,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not pred or not pred.get("frame") or str(pred["id"]) != query.get("id", [""])[0]:
                 return self._send(404, {"error": "no such prediction"})
             return self._send(200, pred["frame"], "application/octet-stream")
+        if url.path == "/api/setup":        # the welcome setup's steps (local checks only)
+            if not self._token_ok(query):
+                return self._send(403, {"error": "token"})
+            return self._send(200, self.ctl.setup_view(self.backups))
         if url.path == "/api/hubs":         # Harmony-NG Hubs on the local network (mDNS)
             if not self._token_ok(query):
                 return self._send(403, {"error": "token"})
@@ -1606,6 +1735,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         if self.backups and not self.backups.sim:
                             self.backups.store = backups.Store(v or backups.DEFAULT_ROOT)
                             self.backups.publish()
+                    elif k == "shots_dir" and isinstance(v, str):
+                        v = v.strip().strip('"')
+                        if v and not (os.path.isabs(v) and os.path.isdir(os.path.dirname(v.rstrip("\\/")) or v)):
+                            raise ValueError("the screenshot folder must be a full path whose parent folder exists")
+                        ctl.settings[k] = v
+                        ctl.save_settings()
                     elif k == "github_user" and isinstance(v, str):
                         # the account signed in to GitHub in the GitHub pane (the window reads it)
                         v = v.strip()
@@ -1627,6 +1762,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     elif k in DEFAULT_SETTINGS and isinstance(v, str):
                         allowed = {"body": ("gloss", "flat"), "buttons": ("shaded", "flat"),
                                    "moving": tuple(MOVING_FRAME_INTERVAL), "idle": tuple(IDLE_INTERVAL),
+                                   "shot_scale": ("1", "2", "3"),
                                    "github": tuple(github_watch.INTERVALS), "predict": PREDICT, "trail": ("on", "off"),
                                    "backup_hub": backups.SCHEDULES["hub"], "backup_950": backups.SCHEDULES["950"],
                                    "backup_950_size": tuple(backups.REMOTE_SETS)}[k]
@@ -1642,14 +1778,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 ctl.bus.publish("settings", {"settings": ctl.settings, "rf": ctl.rf, "keep_awake": ctl.keep_awake,
                                              "input_on": ctl.input_on})
                 return self._send(200, {"ok": True})
+            if path == "/api/shot/open":
+                folder = Path(ctl.settings["shots_dir"] or SHOTS)
+                try:
+                    folder.mkdir(parents=True, exist_ok=True)
+                    os.startfile(str(folder), "explore")
+                except OSError as exc:
+                    return self._send(409, {"error": f"Could not open screenshots folder: {exc}"})
+                return self._send(200, {"ok": True})
             if path == "/api/shot":
                 if ctl.frame is None:
                     raise PermissionError("no frame yet")
-                SHOTS.mkdir(exist_ok=True)
-                out = SHOTS / time.strftime("950-%Y%m%d-%H%M%S.png")
-                out.write_bytes(rgb565_to_png(ctl.frame, int(body.get("scale", 1)) if body.get("scale") in (1, 2, 3) else 1))
+                scale = body.get("scale", int(ctl.settings["shot_scale"]))
+                if type(scale) is not int or scale not in (1, 2, 3):
+                    raise ValueError("choose a screenshot size of 1×, 2× or 3×")
+                try:
+                    out = save_lcd_shot(ctl.frame, Path(ctl.settings["shots_dir"] or SHOTS), scale)
+                except OSError as exc:
+                    return self._send(409, {"error": f"Could not save screenshot: {exc}. Check the folder in Tools."})
                 ctl.log("info", f"saved {out}")
-                return self._send(200, {"path": str(out)})
+                return self._send(200, {"path": str(out), "snippet": shot_snippet(out.name)})
             if path.startswith("/api/gh/"):
                 return self.gh_post(path[8:], body)
             if path == "/api/note":
@@ -1669,6 +1817,35 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     ctl.log("info", f"removed {lnk}")
                 old = any((lnk.parent / n).is_file() for n in OLD_SHORTCUT_NAMES)
                 return self._send(200, {"exists": lnk.is_file() or old, "path": str(lnk)})
+            if path == "/api/setup":
+                op = body.get("op")
+                st = ctl.settings
+                later = [x for x in st.get("setup_later", "").split(",") if x]
+                if op == "seen":
+                    st["setup_seen"] = "yes"
+                elif op in ("later", "now") and body.get("step") in setup_check.CAN_WAIT:
+                    later = [x for x in later if x != body["step"]] + ([body["step"]] if op == "later" else [])
+                    st["setup_later"] = ",".join(later)
+                elif op == "install_helper":
+                    if not ctl.connected:
+                        return self._send(409, {"error": "the remote isn't connected"})
+                    ok, msg = ctl.install_helper()
+                    return self._send(200 if ok else 500, {"ok": ok, "message": msg})
+                elif op == "open_guide":     # a fixed address, never one from the page
+                    webbrowser.open(setup_check.INSTALL_GUIDE)
+                    return self._send(200, {"ok": True})
+                elif op == "trust_key":
+                    return self._send(200, {"ok": True, "removed": ctl.trust_new_host_key()})
+                elif op == "key_file":
+                    f = str(body.get("path") or "").strip().strip('"')
+                    if f and not Path(f).is_file():
+                        return self._send(400, {"error": "There's no file at that path."})
+                    st["ssh_key"] = f
+                    ctl.reconnect()
+                else:
+                    return self._send(400, {"error": "unknown op"})
+                ctl.save_settings()
+                return self._send(200, ctl.setup_view(self.backups))
             if path == "/api/reconnect":
                 ctl.reconnect()
                 return self._send(200, {"ok": True})
@@ -1845,6 +2022,42 @@ def windowless_python():
     return w if w.is_file() else exe
 
 
+def save_lcd_shot(frame, folder, scale=1):
+    """Save the remote's screen as the window last received it (no extra capture on the remote):
+    a PNG at 1, 2 or 3 times its real 240x320 size, named by time, in `folder` (made if needed)."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = time.strftime("950-%Y%m%d-%H%M%S")
+    png = rgb565_to_png(frame, scale)
+    n = 1
+    while True:
+        suffix = "" if n == 1 else f"-{n}"
+        out = folder / f"{stem}{suffix}.png"
+        try:
+            file = out.open("xb")
+        except FileExistsError:
+            n += 1
+            continue
+        try:
+            with file:
+                file.write(png)
+        except OSError:
+            out.unlink(missing_ok=True)
+            raise
+        return out
+
+
+def shot_snippet(name, alt="Harmony Elite 950 screen"):
+    """The HTML GitHub takes for a screenshot, shown at the remote's real size whatever the PNG's scale
+    (a 2x or 3x PNG stays sharp on high-DPI screens)."""
+    safe = html_escape(name)
+    return f'<img width="{W}" height="{H}" alt="{html_escape(alt)}" src="{safe}" />'
+
+
+def html_escape(s):
+    return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
 def make_shortcut():
     path = shortcut_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1873,7 +2086,11 @@ def main(argv=None):
     ap.add_argument("--no-window", action="store_true", help="don't open a window; print the URL")
     ap.add_argument("--keep-running", action="store_true", help="keep running after the window closes")
     ap.add_argument("--no-github", action="store_true", help="don't watch GitHub")
+    ap.add_argument("--make-shortcut", action="store_true", help="add ng-pc to the Start menu, then exit (the installer uses this)")
     args = ap.parse_args(argv)
+    if args.make_shortcut:
+        print(f"made {make_shortcut()}")
+        return
     if sys.stdout is None:
         # Started from the Start menu shortcut (pythonw.exe): there is no console, so what would
         # be printed goes to pc-control.log next to the app, newest run only.
@@ -1889,8 +2106,8 @@ def main(argv=None):
         def argv_factory():
             return [sys.executable, "-u", str(HERE / "sim950.py")]
     else:
-        def argv_factory():
-            return list(SSH)
+        def argv_factory():   # the key is looked up each time, so a key found or chosen in Setup is used at once
+            return ssh_argv(ctl.key().get("path") or str(setup_check.ssh_dir() / "harmony_owner_ed25519"))
     if args.sim:   # the simulator keeps its own settings, so trying things never changes the real ones
         globals()["SETTINGS_FILE"] = HERE / "settings-sim.json"
     bus = Bus()
@@ -1902,7 +2119,7 @@ def main(argv=None):
     root = Path(os.environ.get("PCC_BACKUP_ROOT") or (HERE / "sim-backups" if args.sim else
                                                       (ctl.settings.get("backup_root") or backups.DEFAULT_ROOT)))
     Handler.backups = BackupRunner(ctl, root, token_path,
-                                   (lambda: [sys.executable, "-u", str(HERE / "sim950.py")]) if args.sim else (lambda: list(SSH[:-1])))
+                                   (lambda: [sys.executable, "-u", str(HERE / "sim950.py")]) if args.sim else (lambda: argv_factory()[:-1]))
     Handler.backups.sim = args.sim
     threading.Thread(target=Handler.backups.loop, daemon=True).start()
     Handler.ctl = ctl

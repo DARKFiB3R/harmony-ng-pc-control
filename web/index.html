@@ -11,6 +11,7 @@
   <section class="remote" id="remote" aria-label="Harmony Elite 950"></section>
   <section class="console" aria-label="Debug console">
     <div class="banner" id="banner"><b id="banner-title">Connecting…</b><span id="banner-detail"></span></div>
+    <div class="su-line" id="su-line" hidden>Setup: <span id="su-left"></span> · <button class="link" id="su-resume">Resume</button></div>
 
     <nav class="tabs" role="tablist">
       <button role="tab" id="tab-btn-remote" data-tab="remote" aria-selected="true">Remote</button>
@@ -48,7 +49,7 @@
         <select id="go"></select>
         <input id="go-index" type="number" min="0" max="65535" value="0" title="Device number, counting from 0" hidden>
         <button class="btn" id="b-go">Go</button>
-        <span class="hint">opens the screen directly, no taps</span></div>
+        <span class="hint" id="go-hint">opens the screen directly, no taps</span></div>
       <div class="row2"><label>While moving</label>
         <span class="seg" data-setting="moving"><button data-v="settled">Settled only</button><button data-v="2fps">2 fps</button><button data-v="5fps">5 fps</button></span>
         <span class="hint">the settled frame is always exact</span></div>
@@ -65,6 +66,9 @@
         <span class="seg" data-setting="body"><button data-v="gloss">Gloss</button><button data-v="flat">Flat</button></span>
         <label class="inline">Buttons</label>
         <span class="seg" data-setting="buttons"><button data-v="shaded">Shaded</button><button data-v="flat">Flat</button></span></div>
+      <div class="row2"><label>Setup</label>
+        <button class="btn" id="b-setup">Open setup</button>
+        <span class="hint">the remote's key, helper, Hub, backups and GitHub, step by step</span></div>
       <div class="row2"><label>Start menu</label>
         <button class="btn" id="b-shortcut">Add to Start menu</button>
         <button class="link" id="b-shortcut-remove" hidden>Remove</button>
@@ -98,7 +102,18 @@
     <div class="panel">
       <h3>Tools</h3>
       <div class="btns">
-        <button class="btn" id="b-shot">◉ Save screenshot</button>
+        <div class="shot-split">
+          <button class="btn primary" id="b-shot">◉ Save screenshot</button>
+          <button class="btn primary" id="shot-options" popovertarget="shot-menu" aria-label="Screenshot options" title="Screenshot options">▾</button>
+          <div id="shot-menu" popover aria-label="Screenshot options" role="group">
+            <button data-scale="1" aria-pressed="true">1× <span>240 × 320 px</span></button>
+            <button data-scale="2" aria-pressed="false">2× <span>480 × 640 px</span></button>
+            <button data-scale="3" aria-pressed="false">3× <span>720 × 960 px</span></button>
+            <div id="shot-folder"></div>
+            <button id="shot-browse">Change folder…</button>
+            <button id="shot-open">Open screenshots folder</button>
+          </div>
+        </div>
         <button class="btn" id="b-copy">⧉ Copy screenshot</button>
         <button class="btn" id="b-refresh">↻ Refresh screen</button>
       </div>
@@ -186,6 +201,16 @@
           </details>
         </div>
       </div>
+      </div>
+    </div>
+    <div class="setup" id="setup" hidden role="dialog" aria-modal="true" aria-labelledby="su-title">
+      <div class="su-card">
+        <div class="su-top"><div class="su-bar" id="su-bar" aria-hidden="true"></div><button class="link su-x" id="su-close" title="Close setup (Resume brings it back)">✕</button></div>
+        <div class="su-count" id="su-count"></div>
+        <h2 class="su-title" id="su-title"></h2>
+        <div class="su-body" id="su-body"></div>
+        <div class="su-foot"><span class="su-where" id="su-where"></span>
+          <span class="btns"><button class="btn" id="su-back">Back</button><button class="btn" id="su-later">Later</button><button class="btn primary" id="su-next">Next</button></span></div>
       </div>
     </div>
   </section>

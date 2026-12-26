@@ -193,6 +193,10 @@ def do(args):
         rec = {"key": code}
     elif cmd == "go":
         n = v[0]
+        if n in (16, 17, 18):     # like the handset firmware: no colour list, wallpaper or schedule page
+            line(json.dumps(dict(ui_state(st, "destination_unsupported"), ok=False)).replace(" ", ""))
+            line("@@RC 1")
+            return
         if n == 21 and len(v) > 1 and v[1] >= 6:     # the simulated remote has 6 devices
             line(json.dumps(dict(ui_state(st, "destination_unavailable"), ok=False)).replace(" ", ""))
             line("@@RC 1")
@@ -248,9 +252,24 @@ def fake_tar():
     out.flush()
 
 
+def fake_install():
+    """What the remote prints for Setup's helper install: the md5 of the file it received."""
+    import hashlib
+    data = sys.stdin.buffer.read()
+    time.sleep(0.6)
+    st = load_state()
+    st["helper_installed"] = True
+    save_state(st)
+    line(hashlib.md5(data).hexdigest() + "  /tmp/ui_inject")
+    out.flush()
+
+
 def main():
     if len(sys.argv) > 1 and "tar cf" in sys.argv[1]:
         fake_tar()
+        return
+    if len(sys.argv) > 1 and "/tmp/ui_inject.new" in sys.argv[1]:
+        fake_install()
         return
     defs = True
     for raw in sys.stdin.buffer:
@@ -267,7 +286,10 @@ def main():
         cmd, args = words[0], words[1:]
         st = load_state()
         if cmd == "pcc_hello":
-            line("HELLO stride=480 pan=0,0 version=remote-ui-automation-v1 helper=simulated ui_pid=4242 lzop=yes " + info())
+            service = os.environ.get("PCC_SIM_SERVICE", "1")       # 0: firmware without the automation service
+            helper = os.environ.get("PCC_SIM_HELPER") != "missing" or st.get("helper_installed")
+            version = "remote-ui-automation-v1" if helper and service != "0" else ""
+            line(f"HELLO stride=480 pan=0,0 version={version} helper=simulated ui_pid=4242 lzop=yes service={service} " + info())
             line("@@END")
         elif cmd == "pcc_irq":
             sim_irq[0] += int(float(os.environ.get("PCC_SIM_IRQ", "40")) * (now() - sim_irq[1])) if sim_irq[1] else 0

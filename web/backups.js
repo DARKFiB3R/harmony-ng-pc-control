@@ -54,12 +54,17 @@ export function initBackups(opts) {
     if (b) mapRun([b.dataset.key]);
   });
   $('map-sec').addEventListener('toggle', () => { if ($('map-sec').open) loadPages(); });
-  refresh();
 }
 
+let backupRevision = 0;
 export function refresh() {
+  if (!api) return;
+  const revision = ++backupRevision;
   const q = `t=${encodeURIComponent(api.token)}`;
-  fetch(`/api/backups?${q}`).then((r) => r.json()).then(backupsEvent).catch(() => {});
+  fetch(`/api/backups?${q}`).then((r) => r.json()).then((v) => {
+    // A slower pre-connect reply must not replace a newer status or backup event.
+    if (revision === backupRevision) backupsEvent(v);
+  }).catch((e) => api.log('warn', e.message));
 }
 
 function loadPages() {
@@ -96,6 +101,7 @@ function delBtn(source, m) {
 
 export function backupsEvent(v) {
   if (!v || !v.hub) return;
+  backupRevision++;
   lastBackups = v;
   const hub = v.hub, rem = v['950'];
   if (document.activeElement !== $('bk-hub-addr')) $('bk-hub-addr').value = hub.address || '';
@@ -115,10 +121,11 @@ export function backupsEvent(v) {
 
   const remLast = rem.list[0];
   $('bk-950-status').textContent = rem.busy ? 'backing up…'
+    : !rem.connected ? 'Remote disconnected'
     : rem.error ? `last try failed: ${rem.error}`
     : remLast ? `last backup ${ago(remLast.when)} · ${size(remLast.bytes)}${rem.changed ? ' · the remote changed since' : ''}`
-    : rem.connected ? 'no backups yet' : 'not connected';
-  $('bk-950-status').className = rem.error ? 'redc' : rem.busy || rem.changed ? 'ambc' : remLast ? 'okc' : 'dimc';
+    : 'no backups yet';
+  $('bk-950-status').className = !rem.connected && !rem.busy ? 'dimc' : rem.error ? 'redc' : rem.busy || rem.changed ? 'ambc' : remLast ? 'okc' : 'dimc';
   $('bk-950-run').disabled = !!rem.busy || !rem.connected;
   const rl = $('bk-950-list');
   rl.replaceChildren(...rem.list.map((m) => row([when(m.when), kindPill(m), m.label || m.size, size(m.bytes), delBtn('950', m)])));
@@ -136,8 +143,8 @@ export function backupsEvent(v) {
     b.disabled = !!busy || disabled;
     b.onclick = () => api.post('/api/backups/run', { source }).catch((e) => api.log('warn', e.message));
     return [el('b', '', label),
-      el('span', err ? 'redc' : busy ? 'ambc' : last ? 'okc' : 'dimc',
-        busy ? 'backing up…' : err ? 'last try failed' : last ? `${ago(last.when)} · ${sched[s] || s} · ${n} of ${keep}` : `none yet · ${sched[s] || s}`),
+      el('span', disabled && !busy ? 'dimc' : err ? 'redc' : busy ? 'ambc' : last ? 'okc' : 'dimc',
+        busy ? 'backing up…' : source === '950' && disabled ? 'Remote disconnected' : err ? 'last try failed' : last ? `${ago(last.when)} · ${sched[s] || s} · ${n} of ${keep}` : `none yet · ${sched[s] || s}`),
       b];
   };
   mini.replaceChildren(...line('Hub', hub.schedule, hubLast, hub.busy, hub.error, autos(hub.list), hub.keep, 'hub', !hub.address || !hub.token_set),

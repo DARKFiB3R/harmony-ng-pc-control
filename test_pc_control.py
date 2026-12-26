@@ -705,5 +705,170 @@ class GitHubPaneHost(unittest.TestCase):
         self.assertIn('e.Source.StartsWith(origin + "/")', src)           # only the app's page may command it
 
 
+class Setup(unittest.TestCase):
+    """The welcome setup's step model, key finding, and the helper install (against the simulator)."""
+
+    def setUp(self):
+        import os, tempfile
+        from pathlib import Path
+        self.tmp = Path(tempfile.mkdtemp())
+        self._env = os.environ.get("PCC_SSH_DIR")
+        os.environ["PCC_SSH_DIR"] = str(self.tmp)
+        self._settings = pc.SETTINGS_FILE
+        pc.SETTINGS_FILE = self.tmp / "settings.json"     # never the real settings
+
+    def tearDown(self):
+        import os
+        pc.SETTINGS_FILE = self._settings
+        if self._env is None:
+            os.environ.pop("PCC_SSH_DIR", None)
+        else:
+            os.environ["PCC_SSH_DIR"] = self._env
+
+    def test_key_found_like_harmony_ngs_tools(self):
+        import setup_check as sc, os, time
+        self.assertFalse(sc.find_key()["found"])
+        (self.tmp / "harmony_owner_rsa").write_text("old")
+        (self.tmp / "harmony_owner_rsa.pub").write_text("pub")
+        os.utime(self.tmp / "harmony_owner_rsa", (time.time() - 100, time.time() - 100))
+        (self.tmp / "harmony_owner_work").write_text("new")
+        self.assertEqual(sc.find_key()["name"], "harmony_owner_work")       # newest, never a .pub
+        (self.tmp / "harmony_owner_ed25519").write_text("k")
+        self.assertEqual(sc.find_key()["name"], "harmony_owner_ed25519")    # the installer's own name wins
+        self.assertFalse(sc.find_key(chosen=str(self.tmp / "nope"))["found"])
+
+    def test_ssh_reads_both_known_hosts_files_and_the_key(self):
+        argv = pc.ssh_argv("C:/k/harmony_owner_ed25519")
+        joined = " ".join(argv)
+        self.assertIn("harmony_ng_known_hosts_remotes", joined)
+        self.assertIn("harmony_ng_known_hosts\"", joined)
+        self.assertIn("StrictHostKeyChecking=accept-new", argv)
+        self.assertEqual(argv[argv.index("-i") + 1], "C:/k/harmony_owner_ed25519")
+        self.assertEqual(argv[-1], "sh")
+        self.assertNotEqual(pc.ssh_argv("k", shell=False)[-1], "sh")
+
+    def ctx(self, **kw):
+        base = {"key": {"found": True, "name": "harmony_owner_ed25519", "path": "p"}, "connected": True,
+                "hello": {"version": pc.HELPER_VERSION, "service": "1", "ui_pid": "1"}, "helper_version": pc.HELPER_VERSION,
+                "hub_address": "http://h:8089", "token_set": True, "backup_root": "D:/b", "github_user": "someone"}
+        base.update(kw)
+        return base
+
+    def test_steps_in_order_and_all_done(self):
+        import setup_check as sc
+        v = sc.build(self.ctx())
+        self.assertEqual([s["id"] for s in v["steps"]], list(sc.STEPS))
+        self.assertEqual(v["left"], [])
+        self.assertTrue(all(s["state"] == "ok" for s in v["steps"]))
+
+    def test_view_only_when_the_firmware_has_no_service(self):
+        import setup_check as sc
+        v = sc.build(self.ctx(hello={"version": "", "service": "0"}))
+        helper = next(s for s in v["steps"] if s["id"] == "helper")
+        self.assertEqual(helper["state"], "view_only")
+        self.assertIn("Update your remote's firmware", helper["detail"])
+        self.assertNotIn("helper", v["left"])          # nothing the user can do: not counted as left
+
+    def test_firmware_client_is_used_and_nothing_is_pushed(self):
+        import setup_check as sc
+        v = sc.build(self.ctx(hello={"version": pc.HELPER_VERSION, "service": "1", "builtin": "yes"}))
+        self.assertIn("built into", next(s for s in v["steps"] if s["id"] == "helper")["detail"])
+        ctl = pc.Controller(lambda: ["true"], pc.Bus())
+        ctl.hello = {"builtin": "yes"}
+        ok, msg = ctl.install_helper()
+        self.assertFalse(ok)
+        self.assertIn("built in", msg)
+        self.assertIn("for f in /data/ui_inject /usr/bin/ui_inject", pc.REMOTE_DEFS)
+        self.assertIn(pc.HELPER_VERSION, pc.REMOTE_DEFS)      # a firmware client is used only if its version matches
+
+    def test_missing_steps_are_left_and_later_keeps_the_details(self):
+        import setup_check as sc
+        v = sc.build(self.ctx(key={"found": False}, connected=False, hub_address="", token_set=False, github_user="",
+                              later=["github"]))
+        st = {s["id"]: s for s in v["steps"]}
+        self.assertEqual(st["key"]["state"], "missing")
+        self.assertEqual(st["remote"]["state"], "waiting")
+        self.assertEqual(st["helper"]["state"], "waiting")
+        self.assertTrue(st["hub_backups"]["needs_hub"])
+        self.assertTrue(st["github"]["later"])
+        self.assertEqual(st["github"]["state"], "missing")
+        self.assertEqual(st["github"]["where"], "GitHub tab › sign in on the GitHub page")
+        self.assertEqual(v["left"], ["key", "remote", "hub", "hub_backups", "github"])
+        self.assertFalse(st["backups_folder"]["can_later"])
+
+    def test_changed_host_key_is_its_own_case(self):
+        import setup_check as sc
+        v = sc.build(self.ctx(connected=False, hostkey_changed=True))
+        self.assertTrue(next(s for s in v["steps"] if s["id"] == "remote")["hostkey"])
+
+    def test_bundled_helper_matches_its_pinned_hashes(self):
+        import setup_check as sc, hashlib
+        if not sc.HELPER_FILE.exists():
+            # Public checkouts omit the private helper. Setup must offer USB guidance.
+            v = sc.build(self.ctx(hello={"service": "1", "builtin": "no", "version": ""}))
+            helper = next(s for s in v["steps"] if s["id"] == "helper")
+            self.assertTrue(helper["usb_client"])
+            return
+        data = sc.helper_bytes()
+        self.assertEqual(hashlib.md5(data).hexdigest(), sc.HELPER_MD5)
+        self.assertIn(sc.HELPER_MD5, sc.helper_install_script(sc.HELPER_MD5))
+
+    def test_install_helper_against_the_simulator(self):
+        import sys, os, json
+        from pathlib import Path
+        import sim950, setup_check as sc, hashlib
+        from unittest.mock import patch
+        # Exercise the real file checks and simulator transfer with a harmless test payload.
+        payload = b"ng-pc simulator fixture"
+        fixture = self.tmp / "helper.dat"
+        fixture.write_bytes(payload)
+        pins = patch.multiple(sc, HELPER_FILE=fixture, HELPER_MD5=hashlib.md5(payload).hexdigest(),
+                              HELPER_SHA256=hashlib.sha256(payload).hexdigest())
+        self.addCleanup(pins.stop)
+        pins.start()
+        os.environ["PCC_SIM_HELPER"] = "missing"
+        try:
+            ctl = pc.Controller(lambda: [sys.executable, "-u", str(Path(pc.__file__).with_name("sim950.py"))], pc.Bus())
+            ok, msg = ctl.install_helper()
+            self.assertTrue(ok, msg)
+            self.assertEqual(ctl.settings["helper_auto"], "yes")       # put back by itself after a remote restart
+            self.assertEqual(json.loads(pc.SETTINGS_FILE.read_text())["helper_auto"], "yes")
+            self.assertTrue(sim950.load_state().get("helper_installed"))
+        finally:
+            os.environ.pop("PCC_SIM_HELPER", None)
+            st = sim950.load_state(); st.pop("helper_installed", None); sim950.save_state(st)
+
+    def test_unsupported_destination_is_remembered_and_skipped_by_the_map(self):
+        ctl = pc.Controller(lambda: ["true"], pc.Bus())
+        ctl.remote_info = {"ui_md5": "abc"}
+        reply = {"ok": False, "status": "destination_unsupported"}
+        ctl.receipt({"kind": "go", "dest": "wallpaper"}, "refused", "destination_unsupported", reply, 5)
+        self.assertEqual(ctl.unsupported, {"abc": {"wallpaper"}})
+        ctl.receipt({"kind": "go", "dest": "themes"}, "refused", "destination_unavailable", reply, 5)
+        self.assertEqual(ctl.unsupported, {"abc": {"wallpaper"}})       # "not now" is never remembered
+
+
+class Screenshots(unittest.TestCase):
+    """The LCD screenshot: saved from the frame the window already has, at 1-3x, with a GitHub snippet."""
+
+    def test_saved_at_scale_with_unique_names(self):
+        import tempfile, struct, zlib
+        from pathlib import Path
+        folder = Path(tempfile.mkdtemp()) / "new" / "shots"
+        frame = bytes(pc.FRAME_BYTES)
+        a = pc.save_lcd_shot(frame, folder, 2)
+        b = pc.save_lcd_shot(frame, folder, 2)
+        self.assertNotEqual(a, b)                       # same second, two files
+        head = a.read_bytes()[:24]
+        self.assertEqual(head[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(struct.unpack(">II", head[16:24]), (480, 640))
+
+    def test_snippet_shows_real_size_and_escapes(self):
+        s = pc.shot_snippet('a"b<c>.png')
+        self.assertIn('width="240" height="320"', s)
+        self.assertNotIn('"b<', s)
+        self.assertIn("a&quot;b&lt;c&gt;.png", s)
+
+
 if __name__ == "__main__":
     unittest.main()

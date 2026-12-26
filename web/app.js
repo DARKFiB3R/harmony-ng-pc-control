@@ -3,7 +3,8 @@
 // (pc_control.py), which owns the SSH sessions to the remote.
 import './vendor/harmony-remote-ng/harmony-remote-ng-card.js';
 import { initGitHub, ghEvent } from './github.js';
-import { initBackups, backupsEvent, mapEvent, mapProgress } from './backups.js';
+import { initBackups, backupsEvent, refresh as refreshBackups, mapEvent, mapProgress } from './backups.js';
+import { initSetup } from './setup.js';
 
 const TOKEN = new URLSearchParams(location.search).get('t') || '';
 const W = 240, H = 320, FRAME_MS = 12, MAX_SEGMENTS = 24, MAX_MS = 10000;
@@ -24,6 +25,13 @@ async function post(path, body) {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-PCC-Token': TOKEN },
     body: JSON.stringify(body || {}),
   });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+
+async function get(path) {
+  const r = await fetch(`${path}${path.includes('?') ? '&' : '?'}t=${encodeURIComponent(TOKEN)}`);
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
   return data;
@@ -694,15 +702,51 @@ function addGesture(row) {
 function showStatus(status, detail) {
   ui.status = status;
   const b = $('banner');
-  const titles = { online: 'Connected', connecting: 'Connecting…', offline: 'Not connected', helper: 'Input helper missing',
-    nolzop: 'Screen mirror unavailable', fbformat: 'Unexpected screen format' };
+  const titles = { online: 'Connected', connecting: 'Connecting…', offline: 'Not connected', helper: 'View only: input helper missing',
+    viewonly: 'View only', hostkey: "Remote's key changed", nolzop: 'Screen mirror unavailable', fbformat: 'Unexpected screen format' };
   $('banner-title').textContent = titles[status] || status;
   $('banner-detail').textContent = detail || '';
-  b.className = 'banner ' + (status === 'online' ? 'online' : status === 'connecting' ? 'warn' : 'bad');
+  b.className = 'banner ' + (status === 'online' ? 'online' : ['connecting', 'viewonly', 'helper', 'hostkey'].includes(status) ? 'warn' : 'bad');
   setScreenOn(ui.screenOn);
 }
 
+// Go-to destinations this remote's firmware refused as destination_unsupported (a screen the build
+// doesn't have, like the colour list, wallpaper and theme schedule pages): greyed out, remembered
+// for that remote_ui build. A destination_unavailable refusal only means "not now", so it stays enabled.
+const NO_SCREEN = "Not in this remote's firmware (handset-only screen)";
+const unsupportedKey = () => `go-unsupported:${ui.uiMd5 || ''}`;
+function unsupportedSet() { try { return new Set(JSON.parse(localStorage.getItem(unsupportedKey()) || '[]')); } catch { return new Set(); } }
+function markGo() {
+  const never = unsupportedSet();
+  for (const o of $('go').options) {
+    const off = never.has(o.value);
+    o.disabled = off;
+    o.title = off ? NO_SCREEN : '';
+    o.textContent = o.dataset.label + (off ? ' (not in this firmware)' : '');
+  }
+  if ($('go').selectedOptions[0]?.disabled) $('go').value = [...$('go').options].find((o) => !o.disabled)?.value || '';
+}
+function goReceipt(row) {
+  if (row.what !== 'go') return;
+  const dest = String(row.where).split(' ')[0];
+  if (row.unsupported || /destination_unsupported/.test(row.detail || '')) {
+    const s = unsupportedSet(); s.add(dest);
+    localStorage.setItem(unsupportedKey(), JSON.stringify([...s]));
+    markGo();
+    $('go-hint').textContent = `${dest.replace(/-/g, ' ')}: ${NO_SCREEN.toLowerCase()}`;
+  } else if (/destination_unavailable/.test(row.detail || '')) {
+    $('go-hint').textContent = dest === 'device' ? 'No device with that number on this remote' : 'Not available right now: start an activity first';
+  } else if (/modal_active/.test(row.detail || '')) {
+    $('go-hint').textContent = 'Not now: close the menu or message on the remote first';
+  } else if (/not_ready|destination_changed|not_acquired/.test(row.detail || '')) {
+    $('go-hint').textContent = 'Not now: the remote was busy or moving. Try again';
+  } else if (['jumped', 'verified'].includes(row.status)) {
+    $('go-hint').textContent = 'opens the screen directly, no taps';
+  }
+}
+
 function showHello(h) {
+  if (h && h.ui_md5 && h.ui_md5 !== ui.uiMd5) { ui.uiMd5 = h.ui_md5; if ($('go').options.length) markGo(); }
   if (h && h.ui_pid) $('banner-detail').textContent = `remote_ui PID ${h.ui_pid} · helper ${h.version || 'missing'}${h.helper && h.helper !== 'simulated' ? ' ' + h.helper.slice(0, 8) : ''}${h.helper === 'simulated' ? ' (simulated 950)' : ''}`;
 }
 
@@ -722,6 +766,7 @@ function applySettings(s) {
   if (s.settings) {
     const bodyChanged = s.settings.body !== ui.settings.body || s.settings.buttons !== ui.settings.buttons;
     ui.settings = { ...ui.settings, ...s.settings };
+    showShotSettings();
     for (const seg of document.querySelectorAll('.seg[data-setting]')) {
       for (const b of seg.querySelectorAll('button')) pressed(b.id || (b.id = `seg-${seg.dataset.setting}-${b.dataset.v}`), ui.settings[seg.dataset.setting] === b.dataset.v);
     }
@@ -751,26 +796,40 @@ function connectEvents() {
   const es = new EventSource(`/events?t=${encodeURIComponent(TOKEN)}`);
   es.addEventListener('snapshot', (e) => {
     const s = JSON.parse(e.data);
+    ui.defaultShotsDir = s.default_shots_dir;
     ui.destinations = s.destinations;
     const sel = $('go');
     if (!sel.options.length) {
-      for (const d of s.destinations) sel.add(new Option(d.replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase()), d));
+      for (const d of s.destinations) {
+        const o = new Option(d.replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase()), d);
+        o.dataset.label = o.textContent;
+        sel.add(o);
+      }
       sel.value = 'graphic-themes';
+      if (s.hello?.ui_md5) ui.uiMd5 = s.hello.ui_md5;
+      markGo();
     }
     applySettings({ settings: s.settings, rf: s.rf, keep_awake: s.keep_awake, input_on: s.input_on });
     ui.mapCounts = s.map; showPredMark();
     ui.loadApps = s.pc_load || []; ui.irq = s.irq_s; ui.irqHigh = s.irq_high; showLoad();
     showStatus(s.status, '');
+    refreshBackups();
     showHello(s.hello);
     if (s.state) showState(s.state);
     if (s.frame) { ui.frameMeta = s.frame; fetchFrame(s.frame.seq); }
     fetch(`/api/gh?t=${encodeURIComponent(TOKEN)}`).then((r) => r.json()).then((v) => ghEvent('view', v)).catch(() => {});
   });
-  es.addEventListener('status', (e) => { const s = JSON.parse(e.data); showStatus(s.status, s.detail); if (s.status === 'online') showHello(s.hello); });
+  es.addEventListener('status', (e) => {
+    const s = JSON.parse(e.data);
+    // The initial backup list often arrives before USB. The bridge also allows view-only backups.
+    if (s.status !== ui.status) refreshBackups();
+    showStatus(s.status, s.detail);
+    if (s.status === 'online') showHello(s.hello);
+  });
   es.addEventListener('state', (e) => showState(JSON.parse(e.data)));
   es.addEventListener('screen', (e) => setScreenOn(JSON.parse(e.data).on));
   es.addEventListener('frame', (e) => { const m = JSON.parse(e.data); ui.frameMeta = m; frameAge(); fetchFrame(m.seq); });
-  es.addEventListener('receipt', (e) => addGesture(JSON.parse(e.data)));
+  es.addEventListener('receipt', (e) => { const r = JSON.parse(e.data); addGesture(r); goReceipt(r); });
   es.addEventListener('predict', (e) => onPredict(JSON.parse(e.data)));
   es.addEventListener('predict_end', (e) => onPredictEnd(JSON.parse(e.data)));
   es.addEventListener('map', (e) => { ui.mapCounts = JSON.parse(e.data); mapEvent(ui.mapCounts); });
@@ -824,7 +883,76 @@ $('b-go').onclick = () => {
 for (const seg of document.querySelectorAll('.seg[data-setting]')) {
   seg.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setSetting(seg.dataset.setting, b.dataset.v); });
 }
-$('b-shot').onclick = () => post('/api/shot', { scale: 1 }).then((r) => log('info', `saved ${r.path}`)).catch((e) => log('warn', e.message));
+// Save the last mirrored LCD frame. Copy stays at the remote's native resolution.
+const shotMenu = $('shot-menu');
+const shotHost = window.chrome?.webview;
+let canBrowseShots = false;
+
+function showShotSettings() {
+  const scale = ui.settings.shot_scale || '1';
+  const folder = ui.settings.shots_dir || ui.defaultShotsDir || 'shots';
+  for (const button of shotMenu.querySelectorAll('[data-scale]')) {
+    button.setAttribute('aria-pressed', button.dataset.scale === scale);
+  }
+  $('shot-folder').textContent = `Save to: ${folder}`;
+  $('b-shot').title = `Save PNG at ${scale}× to ${folder}`;
+}
+
+function placeShotMenu() {
+  if (!shotMenu.matches(':popover-open')) return;
+  const r = $('b-shot').getBoundingClientRect();
+  const { offsetWidth: w, offsetHeight: h } = shotMenu;
+  shotMenu.style.left = `${Math.max(4, Math.min(r.left, innerWidth - w - 4))}px`;
+  const top = r.bottom + h + 8 <= innerHeight ? r.bottom + 4 : r.top - h - 4;
+  shotMenu.style.top = `${Math.max(4, top)}px`;
+}
+
+shotMenu.ontoggle = () => {
+  if (!shotMenu.matches(':popover-open')) return;
+  placeShotMenu();
+  shotMenu.querySelector('[aria-pressed="true"]').focus({ preventScroll: true });
+};
+addEventListener('resize', placeShotMenu);
+document.addEventListener('scroll', placeShotMenu, true);
+
+async function changeShotSetting(setting) {
+  shotMenu.hidePopover();
+  $('shot-options').focus();
+  try {
+    await post('/api/settings', setting);
+    Object.assign(ui.settings, setting);
+    showShotSettings();
+  } catch (err) { log('warn', err.message); }
+}
+
+for (const button of shotMenu.querySelectorAll('[data-scale]')) {
+  button.onclick = () => changeShotSetting({ shot_scale: button.dataset.scale });
+}
+shotHost?.addEventListener('message', ({ data }) => {
+  if (data.type === 'host') canBrowseShots = !!data.pickShotsFolder;
+  if (data.type === 'shotsFolder' && data.folder) changeShotSetting({ shots_dir: data.folder });
+  if (data.type === 'shotsFolderError') log('warn', data.message);
+});
+$('shot-browse').onclick = () => {
+  const folder = ui.settings.shots_dir || '';
+  shotMenu.hidePopover();
+  if (canBrowseShots) {
+    shotHost.postMessage({ type: 'pickShotsFolder', folder: folder || ui.defaultShotsDir });
+  } else {
+    const path = prompt('Full screenshot folder path (leave blank for the default)', folder);
+    if (path !== null) changeShotSetting({ shots_dir: path.trim().replace(/^"|"$/g, '') });
+  }
+};
+$('shot-open').onclick = () => {
+  shotMenu.hidePopover();
+  post('/api/shot/open').catch((err) => log('warn', err.message));
+};
+$('b-shot').onclick = async () => {
+  try {
+    const result = await post('/api/shot');
+    log('info', `saved ${result.path}`);
+  } catch (err) { log('warn', err.message); }
+};
 $('b-copy').onclick = () => {
   if (!screenCanvas) return;
   screenCanvas.toBlob((blob) => navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
@@ -872,6 +1000,7 @@ makeCollapsible();
 
 // ------------------------------------------------------------------ tabs
 function selectTab(name) {
+  shotMenu.hidePopover();
   document.body.dataset.tab = name;
   for (const b of document.querySelectorAll('.tabs [data-tab]')) b.setAttribute('aria-selected', b.dataset.tab === name ? 'true' : 'false');
   $('tab-remote').hidden = name !== 'remote';
@@ -883,7 +1012,8 @@ document.querySelector('.tabs').addEventListener('click', (e) => { const b = e.t
 selectTab(['github', 'backups'].includes(localStorage.getItem('tab')) ? localStorage.getItem('tab') : 'remote');
 // A fault in a side tab must never stop the remote from loading.
 for (const [name, init] of [['GitHub', () => initGitHub({ post, log, selectTab })],
-  ['Backups', () => initBackups({ post, log, selectTab, token: TOKEN })]]) {
+  ['Backups', () => initBackups({ post, log, selectTab, token: TOKEN })],
+  ['Setup', () => initSetup({ post, get, log, selectTab })]]) {
   try { init(); } catch (e) { log('error', `${name} tab: ${e.message}`); console.error(e); }
 }
 
@@ -894,6 +1024,7 @@ const kbDown = new Map();
 addEventListener('keydown', (e) => {
   if (e.target.closest && e.target.closest('select, input, textarea') || e.ctrlKey || e.altKey || e.metaKey) return;
   if (document.body.dataset.tab !== 'remote') return;
+  if (shotMenu.matches(':popover-open') || (e.key === 'Enter' && e.target.closest?.('.shot-split'))) return;
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   if (k === 'w' && !e.repeat) { act({ kind: 'wake' }); return; }
   if (!KB[k]) return;
