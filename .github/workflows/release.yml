@@ -1,0 +1,100 @@
+# Builds ng-pc's release on GitHub's own Windows machines when a version tag (v1.2.3) is pushed:
+# runs the tests, builds the window program from this exact source, packages it, records signed
+# build provenance (who built what, from which commit), and attaches the zip and a ready-to-run
+# installer that carries the zip's SHA-256. Nothing here downloads anything but pinned actions
+# and the locked, signature-checked NuGet packages.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}          # nothing by default; the job asks for exactly what it needs
+
+jobs:
+  release:
+    runs-on: windows-2022
+    permissions:
+      contents: write        # create the release
+      id-token: write        # sign the provenance (Sigstore, keyless)
+      attestations: write    # store it with the repo
+    env:
+      TAG: ${{ github.ref_name }}   # used through the environment only, never pasted into a script
+    steps:
+      - name: Check the tag is a version
+        shell: pwsh
+        run: if ($env:TAG -notmatch '^v\d+\.\d+\.\d+$') { throw "tag '$env:TAG' isn't vMAJOR.MINOR.PATCH" }
+
+      # Actions are pinned to full commit SHAs (a tag can be moved; a commit can't).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0   # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Unit tests
+        run: python -m unittest test_pc_control
+
+      - name: Restore packages (lock file, nuget.org only)
+        run: dotnet restore host --locked-mode
+
+      - name: Check every package's signature
+        shell: pwsh
+        run: |
+          # Verify only the packages resolved for this locked build, even on a warm runner.
+          $assets = Get-Content host/obj/project.assets.json -Raw | ConvertFrom-Json
+          $cache = $assets.project.restore.packagesPath
+          $pkgs = foreach ($lib in $assets.libraries.PSObject.Properties.Value) {
+            if ($lib.type -eq 'package') {
+              $file = Join-Path $cache "$($lib.path)/$($lib.path.Replace('/', '.')).nupkg"
+              (Get-Item -LiteralPath $file -ErrorAction Stop).FullName
+            }
+          }
+          if (!$pkgs) { throw "no packages found for signature verification" }
+          dotnet nuget verify --all @pkgs
+          if ($LASTEXITCODE -ne 0) { throw "a package signature didn't verify" }
+
+      - name: Build the window program
+        run: dotnet build host -c Release --no-restore
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $stage = "stage/ng-pc"
+          New-Item -ItemType Directory -Force $stage, dist | Out-Null
+          # exactly the tagged source, nothing from the runner
+          git archive --format=tar --output=stage/source.tar HEAD -- . ':(exclude)installer/'
+          if ($LASTEXITCODE -ne 0) { throw "could not archive the tagged source" }
+          tar -xf stage/source.tar -C $stage
+          if ($LASTEXITCODE -ne 0) { throw "could not unpack the tagged source" }
+          Copy-Item host/out -Destination "$stage/host/out" -Recurse
+          Remove-Item "$stage/host/out/*.pdb"
+          $zip = "dist/ng-pc-$env:TAG.zip"
+          Compress-Archive -Path $stage -DestinationPath $zip
+          $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          $installer = (Get-Content installer/install-ng-pc.cs -Raw).Replace('@@VERSION@@', $env:TAG).Replace('@@SHA256@@', $sha)
+          [IO.File]::WriteAllText("$PWD/stage/Installer.cs", $installer)
+          $compiler = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $compiler /nologo /target:exe /platform:x64 /win32icon:web\icon.ico /r:System.IO.Compression.FileSystem.dll /out:dist\install-ng-pc.exe stage\Installer.cs
+          if ($LASTEXITCODE -ne 0) { throw "could not build the Windows installer" }
+          $exeHash = (Get-FileHash dist/install-ng-pc.exe -Algorithm SHA256).Hash.ToLower()
+          "$sha  ng-pc-$env:TAG.zip", "$exeHash  install-ng-pc.exe" | Out-File dist/SHA256SUMS.txt -Encoding ascii
+          Get-Content dist/SHA256SUMS.txt
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8   # v4.2.2
+        with:
+          subject-path: 'dist/*'
+
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create $env:TAG (Get-ChildItem dist/*).FullName --title "ng-pc $env:TAG" --notes @"
+          Download and double-click **install-ng-pc.exe**. It verifies the release ZIP before installing ng-pc for your Windows user.
+
+          Built on GitHub from this tag's source, with signed build provenance. To check it yourself:
+          ``gh attestation verify ng-pc-$env:TAG.zip --repo $env:GITHUB_REPOSITORY``
+          "@
