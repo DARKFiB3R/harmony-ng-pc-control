@@ -171,7 +171,8 @@ const RENDER = {
 function header() {
   const me = view.me;
   const core = me.rate?.core;
-  const ok = me.verified ? `reading as <b>${esc(me.verified)}</b> ✓` : `reading as <b>${esc(me.user)}</b>`;
+  const ok = !me.user ? 'public data (sign in to GitHub below to see your own PRs)'
+    : me.authed ? `reading as <b>${esc(me.user)}</b> ✓` : `reading as <b>${esc(me.user)}</b> (public data)`;
   const when = me.checking ? 'checking…' : me.last_check ? `checked ${ago(me.last_check)} ago` : 'not checked yet';
   $('gh-who').innerHTML = `${ok} · <b>${esc(me.upstream)}</b> · ${when}${me.next_check && !me.checking ? ` · next ${new Date(me.next_check * 1000).toTimeString().slice(0, 5)}` : ''}${core ? ` · ${core.remaining} of ${core.limit} requests left this hour` : ''}`;
   $('gh-who').title = $('gh-who').textContent;
@@ -258,7 +259,8 @@ function paneState() {
 function sendBox() {
   if (!host) return;
   const r = $('gh-pane').getBoundingClientRect();
-  const visible = !!ghPage && !$('tab-github').hidden && !$('gh-pane-panel').classList.contains('closed') && r.height > 40;
+  const visible = !!ghPage && !$('tab-github').hidden && !$('gh-pane-panel').classList.contains('closed') && r.height > 40
+    && !document.body.classList.contains('setup-open');   // the welcome setup covers the console
   host.postMessage({ type: 'pane', x: r.left + 1, y: r.top + 1, w: r.width - 2, h: r.height - 2, dpr: devicePixelRatio, visible });
 }
 
@@ -338,6 +340,13 @@ function initPane() {
       ghBack = !!m.canGoBack;
       $('gh-pane-title').textContent = (m.title || '').replace(/ · GitHub$/, '');
       paneState();
+    } else if (m.type === 'ghLogin') {
+      // The GitHub CLI may already know this user while Setup still needs the pane login.
+      // The settings handler skips writes when the saved username already matches.
+      if (m.login) {
+        post('/api/settings', { github_user: m.login })
+          .catch((err) => log('warn', `Could not save the GitHub username: ${err.message}`));
+      }
     } else if (m.type === 'askExternal') {
       askUrl = m.url;
       $('gh-ask-url').textContent = m.url;

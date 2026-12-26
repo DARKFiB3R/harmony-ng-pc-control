@@ -42,6 +42,7 @@ import zlib
 
 import backups
 import github_watch
+import hub_discovery
 import screen_map
 import lzo1x
 
@@ -1454,6 +1455,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not pred or not pred.get("frame") or str(pred["id"]) != query.get("id", [""])[0]:
                 return self._send(404, {"error": "no such prediction"})
             return self._send(200, pred["frame"], "application/octet-stream")
+        if url.path == "/api/hubs":         # Harmony-NG Hubs on the local network (mDNS)
+            if not self._token_ok(query):
+                return self._send(403, {"error": "token"})
+            return self._send(200, {"hubs": hub_discovery.discover(2.0)})
         if url.path == "/api/backups":
             if not self._token_ok(query):
                 return self._send(403, {"error": "token"})
@@ -1601,6 +1606,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         if self.backups and not self.backups.sim:
                             self.backups.store = backups.Store(v or backups.DEFAULT_ROOT)
                             self.backups.publish()
+                    elif k == "github_user" and isinstance(v, str):
+                        # the account signed in to GitHub in the GitHub pane (the window reads it)
+                        v = v.strip()
+                        if v and not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?", v):
+                            raise ValueError("that isn't a GitHub username")
+                        if v != ctl.settings.get(k):
+                            ctl.settings[k] = v
+                            ctl.save_settings()
+                            if self.gh:
+                                self.gh.check_now()
                     elif k == "hub_address" and isinstance(v, str):
                         v = v.strip().rstrip("/")
                         if v and not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:\d{1,5})?", v):
@@ -1909,7 +1924,8 @@ def main(argv=None):
     if not args.sim:
         threading.Thread(target=watch_load, args=(bus, ctl.stop), daemon=True).start()
     if not args.no_github:
-        Handler.gh = github_watch.Watcher(bus.publish, lambda: ctl.settings.get("github", "1m"), ctl.log)
+        Handler.gh = github_watch.Watcher(bus.publish, lambda: ctl.settings.get("github", "1m"), ctl.log,
+                                          user=lambda: ctl.settings.get("github_user") or None)
         threading.Thread(target=Handler.gh.run, daemon=True).start()
     print(f"ng-pc{' (simulated 950)' if args.sim else ''}: {url}", flush=True)
     if not args.no_window:

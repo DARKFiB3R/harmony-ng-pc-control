@@ -12,6 +12,12 @@ import pc_control as pc
 import screen_map as sm
 import backups as bk
 
+ME = "tester"                       # the account the GitHub diff tests read as
+
+
+def diff_prs(old, new, gone):
+    return gw.diff_prs(old, new, gone, me=ME)
+
 
 class Lzo(unittest.TestCase):
     def test_round_trips(self):
@@ -189,36 +195,36 @@ class GitHubDiff(unittest.TestCase):
         return [(e["level"], e["kind"], e["number"]) for e in events]
 
     def test_review_on_my_pr_alerts_others_stay_quiet(self):
-        old = {"m": snap(1, gw.ME), "o": snap(2)}
-        new = {"m": snap(1, gw.ME, reviews={"9": ["iranl", "CHANGES_REQUESTED"]}),
+        old = {"m": snap(1, ME), "o": snap(2)}
+        new = {"m": snap(1, ME, reviews={"9": ["iranl", "CHANGES_REQUESTED"]}),
                "o": snap(2, reviews={"8": ["iranl", "APPROVED"]})}
-        out = gw.diff_prs(old, new, {})
+        out = diff_prs(old, new, {})
         self.assertIn(("alert", "review", 1), self.kinds(out))
         self.assertIn(("quiet", "review", 2), self.kinds(out))
         self.assertIn("asked for changes", [e["text"] for e in out if e["number"] == 1][0])
 
     def test_labels_ci_and_merge_on_my_pr(self):
-        old = {"m": snap(1, gw.ME)}
-        new = {"m": snap(1, gw.ME, labels=["waiting on PR author"], ci="failing", ci_failed=["CI"])}
-        self.assertEqual(sorted(self.kinds(gw.diff_prs(old, new, {}))), [("alert", "ci", 1), ("alert", "labels", 1)])
-        gone = {"m": ("merged", snap(1, gw.ME))}
-        self.assertEqual(self.kinds(gw.diff_prs(old, {}, gone)), [("alert", "merged", 1)])
+        old = {"m": snap(1, ME)}
+        new = {"m": snap(1, ME, labels=["waiting on PR author"], ci="failing", ci_failed=["CI"])}
+        self.assertEqual(sorted(self.kinds(diff_prs(old, new, {}))), [("alert", "ci", 1), ("alert", "labels", 1)])
+        gone = {"m": ("merged", snap(1, ME))}
+        self.assertEqual(self.kinds(diff_prs(old, {}, gone)), [("alert", "merged", 1)])
 
     def test_conflict_only_when_known_mergeable_turns_false(self):
         # GitHub's 'null' (still computing) must not count as a fresh conflict.
-        old = {"m": snap(1, gw.ME, mergeable=None)}
-        self.assertEqual(gw.diff_prs(old, {"m": snap(1, gw.ME, mergeable=False)}, {}), [])
-        old = {"m": snap(1, gw.ME, mergeable=True)}
-        self.assertEqual(self.kinds(gw.diff_prs(old, {"m": snap(1, gw.ME, mergeable=False)}, {})), [("alert", "conflict", 1)])
+        old = {"m": snap(1, ME, mergeable=None)}
+        self.assertEqual(diff_prs(old, {"m": snap(1, ME, mergeable=False)}, {}), [])
+        old = {"m": snap(1, ME, mergeable=True)}
+        self.assertEqual(self.kinds(diff_prs(old, {"m": snap(1, ME, mergeable=False)}, {})), [("alert", "conflict", 1)])
 
     def test_new_overlap_with_my_pr(self):
-        old = {"m": snap(1, gw.ME, files=["payload/source/remote/a.c"]), "o": snap(2, files=["docs/x.md"])}
-        new = {"m": snap(1, gw.ME, files=["payload/source/remote/a.c"]),
+        old = {"m": snap(1, ME, files=["payload/source/remote/a.c"]), "o": snap(2, files=["docs/x.md"])}
+        new = {"m": snap(1, ME, files=["payload/source/remote/a.c"]),
                "o": snap(2, files=["docs/x.md", "payload/source/remote/a.c"])}
-        out = gw.diff_prs(old, new, {})
+        out = diff_prs(old, new, {})
         self.assertEqual(self.kinds(out), [("notice", "overlap", 2)])
         self.assertIn("your #1", out[0]["text"])
-        self.assertEqual(gw.diff_prs(new, new, {}), [])
+        self.assertEqual(diff_prs(new, new, {}), [])
 
     def test_store_downgrades_a_second_ping_from_the_same_person(self):
         import os, tempfile
@@ -628,6 +634,62 @@ class StartMenuShortcut(unittest.TestCase):
             self.assertEqual(out[2], str(pc.HERE))
             self.assertEqual(out[3], f"{pc.WEB / 'icon.ico'},0")
             self.assertTrue((pc.WEB / "icon.ico").is_file())
+
+
+class GitHubIdentity(unittest.TestCase):
+    def make(self, user):
+        import tempfile, os
+        d = tempfile.mkdtemp()
+        return gw.Watcher(lambda *a: None, lambda: "1m", lambda *a: None, store=gw.Store(os.path.join(d, "t.sqlite")),
+                          user=lambda: user)
+
+    def test_no_github_cli_reads_anonymously(self):
+        from unittest import mock
+        w = self.make("someone")
+        with mock.patch.object(gw.subprocess, "run", side_effect=OSError("no gh")):
+            self.assertIsNone(w.api.token())
+        self.assertEqual(w.me, "someone")          # still reads as the signed-in account, from public data
+        sent = {}
+        def fake_open(req, timeout=0):
+            sent.update(dict(req.header_items()))
+            raise gw.urllib.error.URLError("offline")
+        with mock.patch.object(gw.urllib.request, "urlopen", fake_open), self.assertRaises(gw.GitHubError):
+            w.api.get("/repos/Harmony-NG/harmony-ng")
+        self.assertNotIn("Authorization", sent)
+
+    def test_fork_only_when_it_is_a_fork_of_harmony_ng(self):
+        from unittest import mock
+        w = self.make("someone")
+        w.api.user = "someone"
+        with mock.patch.object(w.api, "get", return_value={"fork": True, "full_name": "someone/harmony-ng",
+                                                          "parent": {"full_name": "Harmony-NG/harmony-ng"}}):
+            w.find_fork()
+        self.assertEqual(w.fork, "someone/harmony-ng")
+        w2 = self.make("other")
+        w2.api.user = "other"
+        with mock.patch.object(w2.api, "get", return_value={"fork": False, "full_name": "other/harmony-ng"}):
+            w2.find_fork()
+        self.assertIsNone(w2.fork)
+        self.assertEqual(w2.repos(), (gw.UPSTREAM,))
+
+
+class HubDiscovery(unittest.TestCase):
+    def test_reads_a_hubs_announcement(self):
+        import struct, socket
+        import hub_discovery as hd
+        def name(n):
+            return b"".join(bytes([len(p)]) + p.encode() for p in n.split(".")) + b"\x00"
+        def rr(n, t, data):
+            return name(n) + struct.pack(">HHIH", t, 0x8001, 120, len(data)) + data
+        inst = "Living Room._harmony-ng._tcp.local"
+        host = "harmony-ng-abc.local"
+        txt = b"".join(bytes([len(x)]) + x for x in (b"id=abc", b"name=Living Room", b"ver=4.0.0.31", b"auth=1"))
+        msg = struct.pack(">HHHHHH", 0, 0x8400, 0, 1, 0, 3) + rr(hd.SERVICE, hd.PTR, name(inst)) \
+            + rr(inst, hd.SRV, struct.pack(">HHH", 0, 0, 8089) + name(host)) + rr(inst, hd.TXT, txt) \
+            + rr(host, hd.A, socket.inet_aton("192.168.1.20"))
+        hubs = hd.hubs_from(hd.parse(msg))
+        self.assertEqual(hubs, [{"id": "abc", "name": "Living Room", "address": "192.168.1.20", "port": 8089,
+                                 "url": "http://192.168.1.20:8089", "version": "4.0.0.31", "auth": True}])
 
 
 class GitHubPaneHost(unittest.TestCase):

@@ -143,6 +143,17 @@ namespace PCControlHost
                 else ToPage("{\"type\":\"askExternal\",\"url\":" + Json(e.Uri) + "}");
             };
             g.SourceChanged += (s, e) => TellPage();
+            g.NavigationCompleted += async (s, e) =>
+            {
+                // Who is signed in: GitHub's own <meta name="user-login"> (empty when signed out).
+                try
+                {
+                    string r = await g.ExecuteScriptAsync("(document.querySelector('meta[name=\"user-login\"]') || {}).content || ''");
+                    if (r != null && r.Length >= 2 && r != "\"\"")
+                        ToPage("{\"type\":\"ghLogin\",\"login\":" + r + "}");
+                }
+                catch { }
+            };
             g.DocumentTitleChanged += (s, e) => TellPage();
             g.HistoryChanged += (s, e) => TellPage();
             g.ProcessFailed += (s, e) => ToPage("{\"type\":\"ghFailed\",\"kind\":" + Json(e.ProcessFailedKind.ToString()) + "}");

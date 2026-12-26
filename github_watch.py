@@ -1,9 +1,15 @@
 """GitHub watcher for the PC Control window: harmony-ng PRs, CI, reviews and releases.
 
-Read-only. It reads GitHub as DARKFiB3R, with the token `gh auth token --user
-DARKFiB3R` prints, whichever gh account is active, and checks that the token
-really belongs to DARKFiB3R before using it. It never posts, comments, labels
-or merges anything.
+Read-only: it never posts, comments, labels or merges anything.
+
+Whose view: the GitHub account you sign in to in the GitHub pane (the window
+reads the name from GitHub's page; it's the github_user setting), or until
+then the GitHub CLI's active account. No key is needed: Harmony-NG's PRs, CI,
+reviews, releases and issues are public, so without one the watcher reads them
+anonymously (every 10 minutes, to stay inside GitHub's 60 requests an hour). If
+the GitHub CLI is signed in as that account, its token is used in the
+background (`gh auth token --user NAME`, checked to belong to NAME): checks can
+then run every minute, and your private GitHub notifications are read too.
 
 Every request is conditional (ETag / If-Modified-Since). GitHub doesn't count
 an unchanged answer (304) against the rate limit, so a check where nothing
@@ -32,14 +38,14 @@ import urllib.request
 HERE = Path(__file__).resolve().parent
 DB_FILE = HERE / "github.sqlite"
 
-ME = "DARKFiB3R"
 MAINTAINER = "iranl"
 UPSTREAM = "Harmony-NG/harmony-ng"     # moved from iranl/harmony-ng, which now redirects here
 OLD_NAMES = ("iranl/harmony-ng",)
-FORK = "DARKFiB3R/harmony-ng"
 API = "https://api.github.com"
 WEB = "https://github.com"
 INTERVALS = {"1m": 60, "5m": 300, "off": None}
+ANON_INTERVAL = 600         # without a token: GitHub allows 60 requests an hour
+ANON_RESERVE = 15           # requests kept back for the next check's lists, without a token
 SEARCH_EVERY = 600
 
 # ------------------------------------------------------------------ rules (pure)
@@ -240,7 +246,7 @@ def ev(level, kind, pr_or_repo, text, actor=None, url=None, number=None, title=N
 REVIEW_WORDS = {"APPROVED": "approved", "CHANGES_REQUESTED": "asked for changes on", "COMMENTED": "reviewed"}
 
 
-def diff_prs(old, new, gone, me=ME):
+def diff_prs(old, new, gone, me=None):
     """Events between two snapshots of open PRs.
 
     old/new: {key: snap}; gone: {key: ("merged"|"closed", snap)} for PRs that left the open list.
@@ -386,33 +392,46 @@ class GitHubError(RuntimeError):
 
 
 class Api:
-    def __init__(self, store, user=ME):
+    def __init__(self, store, user=lambda: None):
         self.store = store
-        self.user = user
+        self.wanted = user          # the account to read as (the github_user setting), or None
+        self.user = None            # who it reads as now
         self._token = None
-        self.verified = None
+        self._tried = None          # (wanted, time) of the last token look-up
+        self.verified = None        # the token's account, checked with /user
         self.rate = {}
         self.poll_interval = 60
         self.spent = 0
 
     def token(self):
-        if self._token:
+        """The GitHub CLI's token for the account to read as, or None (read anonymously).
+        Looked up again when the account changes, else at most every 10 minutes."""
+        wanted = self.wanted() or None
+        if self._token and (not wanted or (self.verified or "").lower() == wanted.lower()):
             return self._token
+        if self._tried and self._tried[0] == wanted and time.time() - self._tried[1] < 600:
+            return None
+        self._tried = (wanted, time.time())
+        self._token = self.verified = None
+        self.user = wanted
+        cmd = ["gh", "auth", "token", "--hostname", "github.com"] + (["--user", wanted] if wanted else [])
         try:
-            r = subprocess.run(["gh", "auth", "token", "--hostname", "github.com", "--user", self.user],
-                               capture_output=True, text=True, timeout=20,
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=20,
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise GitHubError(f"couldn't run gh: {exc}")
+        except (OSError, subprocess.TimeoutExpired):
+            return None                             # no GitHub CLI: read anonymously
         tok = r.stdout.strip()
         if r.returncode or not tok:
-            raise GitHubError(f"{self.user} isn't signed in to the GitHub CLI (gh auth login, then pick {self.user})")
+            return None
         self._token = tok
-        login = (self.get("/user") or {}).get("login")
-        if (login or "").lower() != self.user.lower():
-            self._token = None
-            raise GitHubError(f"the token gh gave for {self.user} belongs to {login or 'nobody'}; not using it")
-        self.verified = login
+        try:
+            login = (self.request("/user", conditional=False)[0] or {}).get("login")
+        except GitHubError:
+            login = None
+        if not login or (wanted and login.lower() != wanted.lower()):
+            self._token = None                      # not that account's token: don't use it
+            return None
+        self.verified = self.user = login
         return tok
 
     def _note_rate(self, hdr):
@@ -429,9 +448,11 @@ class Api:
         url = path if path.startswith("http") else API + path
         if params:
             url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
-        token = self._token if path == "/user" and self._token else self.token()
-        headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+        token = self._token if path == "/user" else self.token()
+        headers = {"Accept": "application/vnd.github+json",
                    "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "harmony-ng-pc-control"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
         row = self.store.q("SELECT etag, lastmod, link, body FROM http WHERE url=?", (url,)) if conditional else []
         if row:
             etag, lastmod = row[0][0], row[0][1]
@@ -454,8 +475,9 @@ class Api:
             self._note_rate(exc.headers)
             if exc.code == 304 and row:
                 return json.loads(row[0][3]), row[0][2], False
-            if exc.code == 401 and _retry:
+            if exc.code == 401 and _retry and token:
                 self._token = None
+                self._tried = None
                 return self.request(path, params, conditional, _retry=False)
             if exc.code in (403, 429) and (exc.headers.get("X-RateLimit-Remaining") == "0" or exc.headers.get("Retry-After")):
                 reset = int(exc.headers.get("X-RateLimit-Reset") or time.time() + int(exc.headers.get("Retry-After") or 60))
@@ -487,12 +509,13 @@ def day():
 
 
 class Watcher:
-    def __init__(self, publish, interval_key, log, store=None):
+    def __init__(self, publish, interval_key, log, store=None, user=lambda: None):
         self.publish = publish
         self.interval_key = interval_key
         self.log = log
         self.store = store or Store()
-        self.api = Api(self.store)
+        self.api = Api(self.store, user)
+        self.fork = None
         self.poke = threading.Event()
         self.stop = threading.Event()
         self.lock = threading.RLock()
@@ -524,6 +547,8 @@ class Watcher:
             self.poke.clear()
             self.check()
             secs = INTERVALS.get(self.interval_key(), 60)
+            if secs and not self.api._token:
+                secs = max(secs, ANON_INTERVAL)
             wait = max(secs or 3600, self.api.poll_interval if secs else 0)
             self.next_check = time.time() + wait if secs else None
             self.publish_view()
@@ -537,10 +562,12 @@ class Watcher:
         self.publish("gh_busy", {"checking": True})
         spent0 = self.api.spent
         try:
-            self.api.token()
+            authed = bool(self.api.token())
+            self.find_fork()
             first = self.store.get("snapshot") is None
             events = []
-            events += self.check_notifications(first)
+            if authed:                       # notifications need a token; the rest is public
+                events += self.check_notifications(first)
             events += self.check_repo(first)
             if time.time() - self.last_search > SEARCH_EVERY:
                 self.check_mine()
@@ -553,7 +580,9 @@ class Watcher:
             if news:
                 self.publish("gh_new", {"events": news, "after_gap": first is False and self.last_check is None})
             if self.last_check is None:   # later checks stay quiet unless something happened
-                self.log("info", f"GitHub: watching {UPSTREAM} as {self.api.verified} "
+                who = self.api.user or "nobody yet (sign in to GitHub in the pane)"
+                how = "" if self.api._token else ", public data"
+                self.log("info", f"GitHub: watching {UPSTREAM} as {who}{how} "
                                  f"({self.api.spent - spent0} requests; {self.api.rate.get('core', {}).get('remaining', '?')} left this hour)")
             self.last_check = time.time()
         except GitHubError as exc:
@@ -569,6 +598,30 @@ class Watcher:
             self.checking = False
             self.view_cache = None
 
+    @property
+    def me(self):
+        return self.api.user
+
+    def find_fork(self):
+        """<you>/harmony-ng, when it's a fork of Harmony-NG (checked once per account)."""
+        me = self.me
+        if not me:
+            self.fork = None
+            return
+        known = self.store.get("fork_of", {})
+        if me.lower() not in known:
+            try:
+                r = self.api.get(f"/repos/{me}/harmony-ng") or {}
+                parent = (r.get("parent") or {}).get("full_name") or ""
+                known[me.lower()] = r.get("full_name") if r.get("fork") and parent.lower() in (UPSTREAM.lower(),) + OLD_NAMES else None
+            except GitHubError:
+                known[me.lower()] = None
+            self.store.put("fork_of", known)
+        self.fork = known.get(me.lower())
+
+    def repos(self):
+        return (UPSTREAM,) + ((self.fork,) if self.fork else ())
+
     # ---------------- notifications
     def check_notifications(self, first):
         items, changed = self.api.get_all("/notifications", {"all": "false", "per_page": 50}, pages=2)
@@ -576,7 +629,7 @@ class Watcher:
         out = []
         for n in items:
             repo = (n.get("repository") or {}).get("full_name")
-            if repo not in (UPSTREAM, FORK) + OLD_NAMES:
+            if repo not in self.repos() + OLD_NAMES:
                 continue
             key = f"{n['id']}@{n.get('updated_at')}"
             if key in seen:
@@ -609,7 +662,7 @@ class Watcher:
                         words = f"{actor} commented" + (" on your PR" if reason == "author" else "")
                 except GitHubError:
                     pass
-                if actor == ME:
+                if actor and actor == self.me:
                     level = "quiet"
             out.append(ev(level, "notification", repo, words, actor, url, num, subj.get("title")))
         if len(seen) > 600:
@@ -620,7 +673,7 @@ class Watcher:
     # ---------------- PRs, CI, releases, issues
     def check_repo(self, first):
         open_prs = []
-        for repo in (UPSTREAM, FORK):
+        for repo in self.repos():
             items, _ = self.api.get_all(f"/repos/{repo}/pulls", {"state": "open", "per_page": 100}, pages=3)
             open_prs += [(repo, p) for p in items]
         runs, _ = self.api.get_all(f"/repos/{UPSTREAM}/actions/runs", {"per_page": 100}, pages=2, key="workflow_runs")
@@ -654,7 +707,7 @@ class Watcher:
                        user=(p.get("user") or {}).get("login"), draft=bool(p.get("draft")),
                        labels=sorted(l["name"] for l in p.get("labels") or []), sha=p["head"]["sha"],
                        created=ts(p.get("created_at")), updated=ts(p.get("updated_at")),
-                       branch=p["head"].get("ref"), mine=(p.get("user") or {}).get("login") == ME)
+                       branch=p["head"].get("ref"), mine=bool(self.me) and (p.get("user") or {}).get("login") == self.me)
             want = (p.get("updated_at"), p["head"]["sha"])
             stale_merge = rec.get("merge_pending", True) or (main_moved and not rec["draft"]) or rec["mine"]
             if self.detail.get(key) != want or stale_merge:
@@ -662,6 +715,16 @@ class Watcher:
             if rec["sha"] not in by_sha and repo == UPSTREAM and (rec["mine"] or not rec["draft"]):
                 ci_jobs.append(rec["sha"])
             new[key] = rec
+
+        if not self.api._token:
+            # Without a key GitHub allows 60 requests an hour, and each PR's reviews and files
+            # cost a few. Fetch your own PRs first, then the most recently updated, as many as
+            # fit while keeping a reserve for the next check's lists; the rest follow later.
+            left = (self.api.rate.get("core") or {}).get("remaining", 60)
+            room = max(0, (left - ANON_RESERVE) // 3)
+            detail_jobs.sort(key=lambda j: (not j[1].get("mine"), -(j[1].get("updated") or 0)))
+            detail_jobs = detail_jobs[:room]
+            ci_jobs = [sha for sha in ci_jobs if any(r["sha"] == sha and r.get("mine") for r in new.values())][:2]
 
         def do_detail(job):
             key, rec, want = job
@@ -721,7 +784,7 @@ class Watcher:
                         c = None
                 if c is not None:
                     gone[key] = ("merged" if c.get("merged_at") else "closed", s)
-            events += diff_prs(snap_old["prs"], snap_new, gone)
+            events += diff_prs(snap_old["prs"], snap_new, gone, me=self.me)
             old_tags = set(snap_old.get("releases") or [])
             for r in self.releases:
                 if r["tag_name"] not in old_tags and old_tags:
@@ -793,7 +856,9 @@ class Watcher:
                  "merged_at": ts((i.get("pull_request") or {}).get("merged_at")), "url": i["html_url"]} for i in items])
 
     def check_mine(self):
-        q = f"repo:{UPSTREAM} is:pr author:{ME}"
+        if not self.me:
+            return
+        q = f"repo:{UPSTREAM} is:pr author:{self.me}"
         data = self.api.get("/search/issues", {"q": q, "per_page": 100, "sort": "created"}) or {}
         for it in data.get("items") or []:
             pr = it.get("pull_request") or {}
@@ -807,7 +872,7 @@ class Watcher:
                 items, _ = self.api.get_all(f"/repos/{repo}/pulls/{number}/reviews", {"per_page": 100}, pages=1)
             except GitHubError:
                 break
-            times = [ts(r.get("submitted_at")) for r in items if (r.get("user") or {}).get("login") != ME and r.get("submitted_at")]
+            times = [ts(r.get("submitted_at")) for r in items if (r.get("user") or {}).get("login") != self.me and r.get("submitted_at")]
             self.store.x("UPDATE mine SET first_review=? WHERE repo=? AND number=?", (min(times) if times else -1, repo, number))
 
     def save_daily(self):
@@ -965,9 +1030,10 @@ class Watcher:
             trend = [{"day": d, **json.loads(v)} for d, v in self.store.q("SELECT day, v FROM daily ORDER BY day DESC LIMIT 60")][::-1]
 
             self.view_cache = {
-                "me": {"user": ME, "verified": self.api.verified, "error": self.error, "checking": self.checking,
+                "me": {"user": self.me, "verified": self.api.verified, "authed": bool(self.api._token),
+                       "error": self.error, "checking": self.checking,
                        "last_check": self.last_check, "next_check": self.next_check, "rate": self.api.rate,
-                       "maintainer": MAINTAINER, "upstream": UPSTREAM, "fork": FORK},
+                       "maintainer": MAINTAINER, "upstream": UPSTREAM, "fork": self.fork},
                 "unread": unread, "mine": mine, "totals": totals, "columns": columns, "stats": stats,
                 "overlaps": overlap_view, "release": release, "hardware": hw, "issues": issue_groups,
                 "issue_count": len(iss), "events": evs, "trend": trend,
