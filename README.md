@@ -1,7 +1,10 @@
+# ng·pc
+
 **ng·pc** is built with the ongoing development of Harmony-NG in mind. It lets you mirror and control a Harmony Elite 950 running Harmony-NG from Windows over USB *(currently the only supported remote)*.<br>
 The remote's LCD screen is mirrored live, or you can switch to **cached mode** to explore all screens and menus via a mapped copy of your interface—without sending commands to your devices or triggering Activities.
 
-**[Download ng·pc v0.2.2 for Windows](https://github.com/DARKFiB3R/harmony-ng-pc-control/releases/tag/v0.2.2)** · **[User guide](docs/user-guide.md)** · **[More features](#more-features)**
+**[Download ng·pc v0.2.2 for Windows](https://github.com/DARKFiB3R/harmony-ng-pc-control/releases/tag/v0.2.2)** · **[User guide](docs/user-guide.md)** · **[Feature List](#feature-list)**
+
 ## Quick start
 
 1. Download `install-ng-pc.exe` from the release, run it and press **Enter**. Open **ng-pc** from Start.
@@ -12,13 +15,41 @@ Every copy includes the 950 simulator. To explore your own menus offline, see [C
 
 <img width="880" height="1145" alt="ng·pc showing the Harmony 950 and its controls" src="docs/screenshot.png" />
 
-## More features
+## Feature List
 
-### The GitHub tab
+<details>
+<summary><strong>Click to expand all features</strong></summary>
+
+<details>
+<summary><strong>Live Screen Mirroring &amp; Safe Input</strong></summary>
+
+Mirror the 950’s LCD live over USB. **Hub keys** starts off. For view-only mode, turn **PC input** off and choose **Watch live**.
+
+</details>
+
+<details>
+<summary><strong>Cached Navigation &amp; Remap</strong></summary>
+
+Connect the 950 by USB and choose **Remap** under **Screen settings**. Remap locks **PC input** off while it reads the remote’s configuration. Once the map is ready, unplug the remote and explore the cached menus offline without sending device commands or starting Activities.
+
+</details>
+
+<details>
+<summary><strong>Built-in 950 Simulator</strong></summary>
+
+Run `py -3.13 pc_control.py --sim` from the app folder to try navigation, controls and backups without connecting hardware. By default, the simulator saves backups in `sim-backups` beside the app and uses its own `settings-sim.json`, keeping your regular backup folders separate.
+
+</details>
+
+<details>
+<summary><strong>The GitHub Tab</strong></summary>
 
 Track [Harmony-NG](https://github.com/Harmony-NG/harmony-ng) pull requests, checks, reviews and releases. Select **Check now** to refresh. Sign in to comment or review on GitHub. See [GitHub pane controls](docs/user-guide.md#github-pane-controls) to move the page beside the remote or into a separate window.
 
-### Backups
+</details>
+
+<details>
+<summary><strong>Automated Hub &amp; 950 Backups</strong></summary>
 
 The **Backups** tab saves the Hub's settings and the 950's files to a folder on this PC (`hub` and `950` inside it), without passwords. The folder is `Documents\Harmony-NG backups` unless you set another under *Folder*. Use the overview at the top of **Backups** for quick backups and recent results.
 
@@ -35,13 +66,24 @@ The **Backups** tab saves the Hub's settings and the 950's files to a folder on 
 - When Harmony-NG's encrypted GitHub gist backups ([PR #1110](https://github.com/Harmony-NG/harmony-ng/pull/1110)) reach your Hub, they'll be listed here too.
 - With `--sim`, backups go to `sim-backups` next to the app, against a simulated remote, and settings to `settings-sim.json`, so trying things never touches the real ones.
 
+</details>
+
+<details>
+<summary><strong>Zero-Config USB Auto-Connect &amp; Hub Discovery</strong></summary>
+
+Plug in the 950. ng·pc connects automatically when Windows assigns `192.168.2.2` to the USB adapter. It also discovers Harmony-NG Hubs on your local network via mDNS.
+
+</details>
+
+</details>
+
 ## How it works
 
 - `pc_control.py` is a local bridge (127.0.0.1 only, with a random per-run token). It opens two persistent SSH sessions to the 950:
   - The **input** session runs one complete gesture or key press per `/tmp/ui_inject` call. The automation lease is held only while an action runs, so other tools (and Claude) can use the remote in between. A lost connection is never retried by replaying an action.
   - The **screen** session asks for the UI state and an MD5 of the displayed framebuffer page. If the hash differs from the frame the window shows, the 950 sends the page through BusyBox `lzop -1`. The bridge decodes it (`lzo1x.py`, pure Python) and checks the hash.
 - **Connecting:** you can start the app before plugging the remote in. Until Windows gives the USB adapter `192.168.2.2`, the app checks for that address twice a second (on this PC only, nothing goes to the remote) and connects as soon as it appears. The log says how long after the link came up it connected.
-- Nothing is written to the remote: ng-pc uses the firmware's own automation client, `/data/ui_inject`, which Harmony-NG's USB install puts there. (Only on earlier builds of DARKFiB3R's fork, which have the service but not the client, can setup put a helper in `/tmp`, checked by MD5 on the remote before use.) Frames are read the same way `ui_inject shot` reads them, but without taking the lease or waking the screen. A remote whose firmware has no automation service is shown view only.
+- Nothing is written to the remote: ng·pc uses the firmware's own automation client, `/data/ui_inject`, which Harmony-NG's USB install puts there. (Only on earlier builds of DARKFiB3R's fork, which have the service but not the client, can setup put a helper in `/tmp`, checked by MD5 on the remote before use.) Frames are read the same way `ui_inject shot` reads them, but without taking the lease or waking the screen. A remote whose firmware has no automation service is shown view only.
 - The window is `host/PCControlHost.exe`: PC Control's page and the GitHub pane are two WebView2 views in it, with their data in `.webview` next to the app. It has its own taskbar button and the ng·pc icon. Without it, the page opens in an Edge (or Chrome) app window in its own bare profile, `.edge-harmony-ng` next to the app, named harmony-ng. Your own browser profiles are never used. Add-ons, sync and Edge's automatic sign-in (`--disable-features=msImplicitSignin`) are off, so no account is attached and no welcome pages or second window open. Delete the folder any time; it's recreated on the next start.
 - `web/` holds the window. `web/vendor/harmony-remote-ng/` is a copy of the card from [Harmony-NX](https://github.com/DARKFiB3R/harmony-nx) (formerly harmony-remote-ng) (MIT; see `SOURCE.txt` there).
 - `github_watch.py` is the GitHub watcher: conditional REST requests (anonymous, or with the signed-in account's `gh` token), the rules that decide what's an alert, and `github.sqlite`. Start with `--no-github` to turn it off.
@@ -58,7 +100,7 @@ Everything below is in place today.
 **The installer**
 - Needs no administrator rights and installs only for your Windows user.
 - Installs Python from the official package with Microsoft's package manager, then checks that `python.exe` is signed by the Python Software Foundation before using it.
-- Uses ng-pc's release zip only if its SHA-256 matches the value written into the installer when GitHub built the release. A changed or corrupted download is refused and nothing is installed.
+- Uses ng·pc's release zip only if its SHA-256 matches the value written into the installer when GitHub built the release. A changed or corrupted download is refused and nothing is installed.
 
 **The release**
 - Built on GitHub's own Windows machines, from the tagged commit's source, never on someone's PC.
@@ -69,21 +111,21 @@ Everything below is in place today.
 **On your PC**
 - The app's page is served on `127.0.0.1` only, with a random token each run, so other machines and other web pages can't reach it.
 - The Hub's access token is stored encrypted for your Windows user (Windows data protection). It's never shown again, never sent to the window and never logged.
-- ng-pc sends no telemetry. It talks only to your remote, your Hub and GitHub.
+- ng·pc sends no telemetry. It talks only to your remote, your Hub and GitHub.
 
 **The remote and the Hub**
-- SSH uses Harmony-NG's own owner key, and the remote's identity is checked against Harmony-NG's own records of it. If a remote's key ever changes, ng-pc stops and explains why, and connects again only once you say it's your remote.
+- SSH uses Harmony-NG's own owner key, and the remote's identity is checked against Harmony-NG's own records of it. If a remote's key ever changes, ng·pc stops and explains why, and connects again only once you say it's your remote.
 - Nothing is written to the remote: remote control uses the firmware's own client, and backups only read.
-- Hub keys (the keys that send commands to your devices through the Hub) are off every time ng-pc starts. Remap locks PC input off and reads configuration over USB.
+- Hub keys (the keys that send commands to your devices through the Hub) are off every time ng·pc starts. Remap locks PC input off and reads configuration over USB.
 
 **GitHub**
-- The GitHub page inside ng-pc is Microsoft's WebView2, the engine inside Edge, so GitHub's own protections apply unchanged. Your password and codes go straight to GitHub, and ng-pc never sees them.
-- The sign-in is kept in ng-pc's own folder, separate from your browser, with no Microsoft account, no sync and no saved passwords. Links to other sites ask first, then open in your normal browser.
+- The GitHub page inside ng·pc is Microsoft's WebView2, the engine inside Edge, so GitHub's own protections apply unchanged. Your password and codes go straight to GitHub, and ng·pc never sees them.
+- The sign-in is kept in ng·pc's own folder, separate from your browser, with no Microsoft account, no sync and no saved passwords. Links to other sites ask first, then open in your normal browser.
 - The GitHub watcher only reads. Actions you take on GitHub in the pane use your signed-in account. A `gh` token is used only after it's checked to belong to the account you signed in with.
 
-## Working on ng-pc
+## Working on ng·pc
 
-Run it from a checkout with `ng-pc.cmd` or `py -3.13 pc_control.py` (add `--sim` for the simulated 950). The tests are `py -3.13 -B test_pc_control.py`. The window program builds with the .NET SDK: `dotnet build -c Release host` (close ng-pc first: Windows won't replace a running program). A release is built by pushing a version tag (`v1.2.3`), which runs `.github/workflows/release.yml`.
+Run it from a checkout with `ng-pc.cmd` or `py -3.13 pc_control.py` (add `--sim` for the simulated 950). The tests are `py -3.13 -B test_pc_control.py`. The window program builds with the .NET SDK: `dotnet build -c Release host` (close ng·pc first: Windows won't replace a running program). A release is built by pushing a version tag (`v1.2.3`), which runs `.github/workflows/release.yml`.
 
 ## Limits
 
