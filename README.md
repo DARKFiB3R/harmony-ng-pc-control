@@ -1,7 +1,12 @@
 # ng·pc
 
-**ng·pc** is built with the ongoing development of Harmony-NG in mind. It lets you mirror and control a Harmony Elite 950 running Harmony-NG from Windows over USB *(currently the only supported remote)*.<br>
-Choose **Safe** to explore cached menus locally or watch the live LCD without sending input. Choose **Active** to control the 950 with your mouse and keyboard. ng·pc starts in Safe on first use and remembers your last mode.
+**ng·pc** is built for developers and vibe coders contributing to Harmony-NG. It lets you mirror and control a Harmony Elite 950 running Harmony-NG firmware from a Windows PC over USB *(currently the only supported remote)*—so you can preview firmware changes and UI updates in real time without constantly disconnecting and reconnecting your remote.
+
+Two modes are available:
+
+- **Active:** The remote's LCD screen is mirrored live, and all keys, commands, and Activities are sent to the Hub and perform their actions as expected.
+- **Safe:** Explore all screens and menus offline via a mapped copy of your interface—without sending commands to your devices or triggering Activities *(or switch to **Watch live** for view-only mirroring of the connected remote)*.
+
 
 **[Download ng·pc v2.0.1 for Windows](https://github.com/DARKFiB3R/harmony-ng-pc-control/releases/tag/v2.0.1)** · **[User guide](docs/user-guide.md)** · **[Feature List](#feature-list)**
 
