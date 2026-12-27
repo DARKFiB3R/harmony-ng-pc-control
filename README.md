@@ -1,116 +1,22 @@
 # ng·pc
 
-This is a desktop app for a Harmony Elite 950 running [Harmony-NG](https://github.com/Harmony-NG/harmony-ng), the open firmware for Logitech Harmony Hubs and remotes, allowing you (or an AI agent) to see the remote's exact screen on your PC and drive it with your mouse and keyboard, or from the command line, over the remote's USB Ethernet connection. It runs in its own Edge window and talks to Harmony-NG's input automation service on the remote.
+Control a Harmony Elite 950 running [Harmony-NG](https://github.com/Harmony-NG/harmony-ng) from Windows over USB. Mirror the screen, explore a saved copy of your remote’s menus, back up your Hub and remote, or follow Harmony-NG on GitHub.
 
-<img width="880" height="1145" alt="ng·pc" src="docs/screenshot.png" />
+**[Download ng·pc v0.2.2 for Windows](https://github.com/DARKFiB3R/harmony-ng-pc-control/releases/tag/v0.2.2)** · **[User guide](docs/user-guide.md)**
 
-The window displays your remote hardware using [Harmony-NX](https://github.com/DARKFiB3R/harmony-nx) (Gloss or Flat body, Shaded or Flat buttons), with the 950's live screen in its LCD at real size (240×320), and a debug console beside it. The console has three tabs: **Remote** (the controls below), **GitHub** (harmony-ng PRs, CI, reviews and releases, with alerts; see [The GitHub tab](#the-github-tab)) and **Backups** (the Hub's settings and the 950's files, saved on this PC; see [Backups](#backups)).
+## Quick start
 
-## Install
+1. Download `install-ng-pc.exe` from the release, run it and press **Enter**. Open **ng-pc** from Start.
+2. Connect the 950 with a USB data cable. Follow **Setup** to check your Harmony-NG owner key and firmware. Choose **Later** for optional steps.
+3. Open **Remote**. **PC input starts on** so gestures can reach the remote. **Hub keys** starts off. To observe safely, switch **PC input** off and choose **Watch live**.
 
-Download **`install-ng-pc.exe`** from the [latest release](https://github.com/DARKFiB3R/harmony-ng-pc-control/releases/latest), double-click it and press Enter to install. Open **ng-pc** from the Start menu.
+Every copy includes the 950 simulator. To explore your own menus offline, see [Cached navigation and Remap](docs/user-guide.md#cached-navigation-and-remap).
 
-The installer takes care of everything ng-pc needs, so you shouldn't need to worry about any of it:
-- **Python 3.13**, from Microsoft's package manager (winget), if you don't have it already;
-- **the WebView2 runtime** (the browser engine inside Edge, already part of Windows 10 and 11);
-- **the ng-pc window program**, built by GitHub from this repository's source;
-- **the Start menu entry**, which you can pin to Start or the taskbar.
-
-No administrator rights are needed. Running it again updates ng-pc and keeps your settings, sign-ins and backups.
-
-On first launch, ng-pc's **setup** walks you through the rest, one step at a time. Each step shows what it found with a green check and waits for you to click **Next**. Anything that can wait has **Later**, and tells you where to find that setting afterwards:
-1. **Your remote's key:** found by itself once Harmony-NG's installer has set up your remote.
-2. **Your Harmony-NG device:** plug the remote in by USB, now or later.
-3. **Check the remote's firmware:** remote control uses the automation service built into Harmony-NG's firmware, so nothing is installed on the remote. If a remote was updated only over the air, setup asks you to run Harmony-NG's USB install once to add the client. On firmware without the service, ng-pc says to update and shows the remote's screen view only.
-4. **Your Hub:** found on your network by itself.
-5. **Hub backups:** paste an access token from the Hub's web app, or choose Later.
-6. **Backups folder:** a sensible default, or one you choose.
-7. **GitHub:** sign in on the GitHub page inside ng-pc, or choose Later.
-
-Open **Setup** next to **Backups** to review the guide or resume an unfinished step. No API keys are needed anywhere: ng-pc finds the Hub, the remote's key and your GitHub account by itself.
-
-To try ng-pc without a remote, start it with a simulated 950: `py -3.13 pc_control.py --sim` in ng-pc's folder.
-
-## Using it
-
-- **On the screen:** click = tap, hold = long press, drag or flick = swipe, wheel = scroll. The remote acts when you let go; your drag keeps its timing, so a flick flies as far as it would under your finger.
-- **On the remote's keys:** click them. Every key keeps its normal look; a key that needs pointing out has a glowing label or icon. Activities and Devices (green glow) act on the remote. The rocker and home keys (amber glow) act on the remote in Settings and Pairing. Every other key goes to the Hub over RF, so it's refused (with a line in Gestures) until you turn **Hub keys** on; hover a key to see which kind it is. Hub keys are off every time the app starts.
-- **Keyboard** (while the Remote tab is showing): A = Activities, D = Devices, W = wake. With Hub keys on: arrows = D-pad, Enter = OK, Esc = Exit, M = Menu.
-- **Open screen** opens one of 21 screens directly, without tapping through.
-- If the remote's screen has gone dark, a click on it only wakes the remote. Click again to act. That way you never touch a screen you can't see.
-
-## What the console shows
-
-- **Link:** time for a state request there and back.
-- **950 CPU:** the remote's CPU load, including what this app costs it, and **USB n/s**: the remote's USB interrupts a second (`musb-hdrc` in `/proc/interrupts`, read every 10 s). Under 100 is normal with this window open.
-- **USB warning:** above 300 interrupts a second a banner says the remote is busy with USB. If Task Manager or TrafficMonitor is open on this PC it names it: while such an app runs, Windows asks the remote's USB adapter for its statistics hundreds of times a second, which slows the remote. The warning goes by the measured rate, so a build that doesn't poll (the patched TrafficMonitor) doesn't trigger it.
-- **Screen:** live or off, and whether it's settled or moving.
-- **Last frame:** compressed size, fetch time, age, and whether its hash matched.
-- **Screen line** (under the meters): *live* when the remote's screen shows the real picture; *predicted* (amber) while it shows a page from the screen map; *waiting* (grey) after a tap on something the map hasn't seen yet; then how long the real picture took, and whether it matched the prediction. It also counts the pages and moves in the map.
-- **Gestures:** newest first, the last 200, scrollable: the receipt `remote_ui` returned for each action: status, frames, the view afterwards and mismatches.
-- **Log:** this app's log. *Show remote_ui log* adds the last 40 lines of the remote's own log.
-
-On the **Remote** tab, expand **Screen settings** and **Appearance** separately. ng·pc remembers which ones you leave open. Hover over a control or focus it with Tab for help.
-
-**Screen settings and Appearance** (saved in `settings.json`):
-- **During motion:** how often frames come while the screen animates: *Final frame*, *2 fps* or *5 fps*. The settled frame is always fetched.
-- **Check remote:** how often the app looks for changes nobody at the PC made, such as the clock, a Hub sync or a real finger: every *2 s*, *10 s* or *Off*. A look costs the remote one hash of the screen (about 10–20 ms of its CPU); a frame is sent only if the screen changed.
-- **Screen prediction:** *Off*, *Status only* (the default) or *Status + glow*, which also puts an amber (predicted) or grey (waiting) edge round the screen. See [The screen map](#the-screen-map).
-- **Pointer trail:** *On* or *Off*: the red line that follows the mouse while you press or drag on the screen.
-- **Case finish** and **Button style** change the remote's look.
-
-**Hub services** uses the address and admin token in *Backups*. Select *Check Hub* to read the switches. Choose a service and confirm the change for the displayed Hub. Use *Refresh* to check again.
-
-- **IR** controls infrared separately on compatible firmware. It covers the Hub, wired blasters and paired screen remotes. Set IR before switching off RF. The Hub needs RF to confirm the remote’s state. If any output fails to confirm, ng·pc shows *Unconfirmed*. Check again after restarting.
-- **RF** affects all paired remotes. *Hub keys* only controls which key presses ng·pc can pass on from the PC.
-- **Bluetooth** disconnects paired Bluetooth devices when turned off.
-
-**Quick controls** below the screen status let you save the mirrored image as a PNG (*Save screenshot*), copy it to the clipboard (*Copy screenshot*) or request a fresh frame (*Refresh screen*). The arrow beside Save selects the size and folder. The default folder is `shots/` next to the app. Use **?** for mouse and keyboard shortcuts.
-
-**Gestures** and **Log** scroll within their own panels. Drag a bottom grip to adjust a panel, use the arrow keys with the grip focused, or double-click to reset. Panel heights are remembered.
+<img width="880" height="1145" alt="ng·pc showing the Harmony 950 and its controls" src="docs/screenshot.png" />
 
 ## The GitHub tab
 
-The GitHub tab watches [Harmony-NG/harmony-ng](https://github.com/Harmony-NG/harmony-ng) (it moved there from `iranl/harmony-ng`) and your fork, and tells you when something worth your attention happens. It only reads: it never comments, labels, approves or merges by itself.
-
-**Whose view it is.** The account you sign in to in the GitHub pane: the window reads the name from GitHub's page and remembers it. Until then, the GitHub CLI's active account, if `gh` is installed. No key is needed: Harmony-NG's PRs, reviews, CI, releases and issues are public, so without one the tab reads them anonymously, every 10 minutes, fetching PR details within GitHub's 60 requests an hour. If `gh` is signed in as that account, its token is used (checked to belong to it), checks can run every minute, and your GitHub notifications (mentions, review requests) are read too. Your fork is found by itself: `<you>/harmony-ng`, if it's a fork of Harmony-NG.
-
-**When it checks.** Every minute, every 5 minutes or never (*Check now* any time), while the window is open, minimised included. Every request is conditional, and GitHub doesn't count an unchanged answer against the hourly limit: a check where nothing changed takes about 6–8 s in the background and costs nothing. The first check on a new PC reads every open PR's files and reviews (about 130 requests, 20–30 s).
-
-**What's kept.** `github.sqlite` next to the app holds the history of events, your PR history, a daily count, hardware-test notes and the request cache. Changes made while the window was closed show up the next time it opens.
-
-**The GitHub pane.** Links open in a pane under the lists, showing GitHub itself (or in your browser, with *In your browser*). Above it is a row of repo shortcuts: Harmony-NG and your fork to start with, and *+ Add repo* (owner/repo or a GitHub link) for any others; × removes one. With nothing open, the pane offers your fork, or Harmony-NG if you have none. The pane has *Back*, *Open in browser* and *Close*, and collapses like the other sections. Sign in to GitHub in the pane, once, to comment and review; every sign-in works there (password and two-factor, passkey, Google, Apple, single sign-on).
-
-**Is signing in here safe?** As safe as signing in to GitHub in Edge. The pane is Microsoft's WebView2, the browser engine inside Edge, and GitHub runs in it as an ordinary page: nothing about GitHub is changed, blocked or worked around, so all of GitHub's own protections apply.
-- Your password and codes go straight to GitHub over HTTPS. `pc_control.py` never sees them, and PC Control's page can't read the pane: they're separate views of separate sites.
-- The sign-in is kept in the window's own folder, `.webview/` next to the app, encrypted by Windows as Edge's profiles are. It isn't your browser's profile, has no Microsoft account and doesn't sync, and the pane never offers to save passwords or form data. Delete the folder to sign out everywhere.
-- A link you click to another site isn't opened in the pane: *Open this link in your browser?* asks first, then hands it to your normal browser. Sign-in pages GitHub sends you to (Google, Apple, your company's) open in the pane as part of signing in.
-
-**Sub-tabs:**
-- **For you:** your totals (open PRs, how many wait on you or on a reviewer, merged in 7 / 30 days and in all, median wait for a first review and median time to merge), the alerts you haven't opened, your open PRs and your PR history.
-- **Timeline:** every event, newest first. Filter to *Alerts*, *Alerts and notices* or *Everything*.
-- **Triage:** the maintainer's view. Repo totals (open PRs, opened and merged in 7 / 30 days, median time to merge, conflicts, PRs failing CI, CI runs awaiting approval, issues opened and closed) and the open PRs in columns: waiting on the maintainer, waiting on the author, needs a hardware test, ready to merge, blocked, the maintainer's own, drafts. Columns follow the repo's labels first, then reviews, conflicts and CI.
-- **Overlaps:** files changed by two or more open PRs, most-shared first. Whoever merges second will likely hit a conflict. Docs and translation files (which nearly every PR touches) are hidden by default.
-- **Release:** the latest release, how many PRs were merged since, main's CI, and draft release notes for everything merged since (grouped by label, else by the title's fix/feat/docs prefix). The notes credit people with links, not @mentions, so pasting them notifies nobody.
-- **Hardware tests:** open PRs that change 950 remote or Hub code, or carry *needs Hub test*. Installing a PR's build on a device stays a manual step, with your OK each time. Here you record what you tested (Pass, Fail or Note, on the 950 or the Hub), optionally with the remote's current screen saved to `shots/pr-<number>/`, and *Copy report* gives you text to paste into the PR yourself.
-- **Issues:** open issues with no reply yet, not labelled, waiting on the reporter, quiet for 14 days, and all of them.
-
-**What alerts you** (red; a Windows notification if *Desktop alerts* is on):
-- on your PRs: a review or comment from someone else, a label added or removed, CI failing, a new conflict with main, merged or closed;
-- you're mentioned, assigned or asked to review;
-- a new release.
-
-**Notices** (amber, in the timeline): CI passing on your PR, a conflict resolved, another PR starting to change files your PR changes, CI failing on main. Everything else (other people's PRs, pushes, label changes, new commits on main) is listed quietly.
-
-## The screen map
-
-**Remap** switches PC input, Hub keys and Keep awake off. Connect a trusted 950 via USB and click Remap. The app checks file hashes, reads changed configuration and artwork and opens **Navigate cached UI**. A manual backup is unnecessary. The renderer uses the 950 configuration after it has synced. Changes pending on the Hub become available once the 950 receives them.
-
-**Navigate cached UI** uses a local 950 simulator. Windows requires WSL 2 with the Ubuntu distribution and x86-64 support. The simulator reads a private copy of the profile, handles taps, swipes and keys locally, and stubs hardware operations. The remote can be disconnected after Remap. A fresh install can also build the cache from a local 950 backup in the configured backup folder. The local profile, including device configuration, lives in `.local-950` beside ng-pc. **Forget the map** clears it and the live prediction history.
-
-Remap verifies a replacement before switching. A failed check keeps the last working preview. Firmware changes flag the preview for review. Rendering follows the bundled simulator version. New firmware features need an updated simulator.
-
-Live screen prediction uses previously observed pages in `screen-map.sqlite` when PC input is enabled.
+Track [Harmony-NG](https://github.com/Harmony-NG/harmony-ng) pull requests, checks, reviews and releases. Select **Check now** to refresh. Sign in to comment or review on GitHub. See [GitHub pane controls](docs/user-guide.md#github-pane-controls) to move the page beside the remote or into a separate window.
 
 ## Backups
 
@@ -141,7 +47,7 @@ The **Backups** tab saves the Hub's settings and the 950's files to a folder on 
 - `github_watch.py` is the GitHub watcher: conditional REST requests (anonymous, or with the signed-in account's `gh` token), the rules that decide what's an alert, and `github.sqlite`. Start with `--no-github` to turn it off.
 - `setup_check.py` is the setup's step model (local, read-only checks), and `hub_discovery.py` finds Harmony-NG Hubs on the local network (mDNS, `_harmony-ng._tcp`).
 - `screen_map.py` is the screen map, and `backups.py` the Hub and 950 backups (see above).
-- The icon, `web/icon.ico` (the window's and the Start menu shortcut's), shows ng·pc from 48 px up and, below that, ng over pc on a dark tile so it stays readable in a title bar. It follows the h·ng mark of [ha-harmony-ng](https://github.com/alexdelprete/ha-harmony-ng) and is set in Glacial Indifference Bold (SIL Open Font License). `tools/make_icon.py` redraws it from the font file.
+- The icon, `web/icon.ico` (the window's and the Start menu shortcut's), shows ng·pc from 48 px up and, below that, ng over pc on a dark tile so it stays readable in a title bar. It follows the h·ng mark of [ha-harmony-ng](https://github.com/Harmony-NG/ha-harmony-ng) and is set in Glacial Indifference Bold (SIL Open Font License). `tools/make_icon.py` redraws it from the font file.
 - `tools/tour_every_page.py` visits every page of a running PC Control (jumps, swipes and keys; no taps) and prints, per move, whether the page was predicted and matched, with timings.
 - `sim950.py` is the simulated 950. `test_pc_control.py` holds the host tests: `py -3.13 -B test_pc_control.py`.
 
@@ -173,7 +79,7 @@ Everything below is in place today.
 **GitHub**
 - The GitHub page inside ng-pc is Microsoft's WebView2, the engine inside Edge, so GitHub's own protections apply unchanged. Your password and codes go straight to GitHub, and ng-pc never sees them.
 - The sign-in is kept in ng-pc's own folder, separate from your browser, with no Microsoft account, no sync and no saved passwords. Links to other sites ask first, then open in your normal browser.
-- The GitHub tab only reads. It never comments, labels, approves or merges. A `gh` token is used only after it's checked to belong to the account you signed in with.
+- The GitHub watcher only reads. Actions you take on GitHub in the pane use your signed-in account. A `gh` token is used only after it's checked to belong to the account you signed in with.
 
 ## Working on ng-pc
 
