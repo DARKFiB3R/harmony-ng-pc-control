@@ -66,7 +66,7 @@ class LCD(unittest.TestCase):
         self.assertFalse(c.profile.stale)
 
     def test_denied_profile_reports_the_original_file(self):
-        root = Path(self.c.settings["backup_root"]) / "profile"
+        root = Path(self.c.settings["backup_root"]).resolve() / "profile"
         path = root / "profile.tar"
         with patch.object(tarfile, "open", side_effect=PermissionError(13, "Access is denied", str(path), 5)):
             saved = offline_map.SavedProfile(root)
