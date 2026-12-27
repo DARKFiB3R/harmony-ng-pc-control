@@ -1,6 +1,6 @@
 # ng·pc
 
-**ng·pc** is built for developers and vibe coders contributing to Harmony-NG. It lets you mirror and control a Harmony Elite 950 running Harmony-NG firmware from a Windows PC over USB *(currently the only supported remote)*—so you can preview firmware changes and UI updates in real time without constantly disconnecting and reconnecting your remote.
+**ng·pc** was built to make life a little easier for anyone contributing to the ongoing development of Harmony-NG. It lets you mirror and control a Harmony Elite 950 running Harmony-NG firmware from a Windows PC over USB *(currently the only supported remote)*—so you can preview firmware changes and UI updates in real time without constantly disconnecting and reconnecting your remote.
 
 Two modes are available:
 
