@@ -81,6 +81,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "could not archive the tagged source" }
           tar -xf stage/source.tar -C $stage
           if ($LASTEXITCODE -ne 0) { throw "could not unpack the tagged source" }
+          if ([IO.File]::ReadAllText("$stage/offline950/start.sh").Contains("`r")) { throw "WSL launcher requires LF" }
           Copy-Item host/out -Destination "$stage/host/out" -Recurse
           Remove-Item "$stage/host/out/*.pdb"
           $zip = "dist/ng-pc-$env:TAG.zip"

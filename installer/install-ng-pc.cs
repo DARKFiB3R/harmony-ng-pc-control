@@ -59,12 +59,26 @@ static class Installer
         {
             string name = "ng-pc-" + Version + ".zip";
             string zip = Path.Combine(temp, name);
-            Console.WriteLine("Downloading " + name);
-            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-            using (var client = new WebClient())
+            string url = "https://github.com/" + Repo + "/releases/download/" + Version + "/" + name;
+            string localZip = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, name);
+            if (File.Exists(localZip))
             {
-                client.Headers[HttpRequestHeader.UserAgent] = "ng-pc-installer/" + Version;
-                client.DownloadFile("https://github.com/" + Repo + "/releases/download/" + Version + "/" + name, zip);
+                Console.WriteLine("Checking " + name + " beside the installer.");
+                File.Copy(localZip, zip);
+            }
+            else
+            {
+                Console.WriteLine("Downloading " + name);
+                string curl = Path.Combine(Environment.SystemDirectory, "curl.exe");
+                if (!File.Exists(curl) || Run(curl, "-q --fail --silent --show-error --location --proto =https --retry 2 --output \"" + zip + "\" " + url) != 0)
+                {
+                    ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+                    using (var client = new WebClient())
+                    {
+                        client.Headers[HttpRequestHeader.UserAgent] = "ng-pc-installer/" + Version;
+                        client.DownloadFile(url, zip);
+                    }
+                }
             }
             using (var sha = SHA256.Create())
             using (var input = File.OpenRead(zip))

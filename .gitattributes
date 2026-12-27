@@ -1,0 +1,4 @@
+
+# The Windows release runner packages these for the offline simulator.
+offline950/start.sh text eol=lf
+offline_map.py text eol=lf
