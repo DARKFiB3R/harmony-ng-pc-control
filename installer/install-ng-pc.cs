@@ -20,7 +20,7 @@ static class Installer
         bool unattended = Array.Exists(args, a => a.Equals("-Yes", StringComparison.OrdinalIgnoreCase));
         try
         {
-            if (ExpectedHash.Length != 64) throw new InvalidOperationException("Download install-ng-pc.exe from Releases.");
+            if (ExpectedHash.Length != 64) throw new InvalidOperationException("Download the Windows installer from Releases.");
             Console.WriteLine("ng-pc " + Version + " setup");
             Console.WriteLine("Close ng-pc before updating. Setup will:");
             Console.WriteLine("  - Download and verify the release ZIP from GitHub.");

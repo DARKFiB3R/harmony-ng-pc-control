@@ -12,7 +12,7 @@ Two modes are available:
 
 ## Quick start
 
-1. Download `install-ng-pc.exe` from the release, run it and press **Enter**. Open **ng·pc** from Start.
+1. Download `install-ng-pc*.exe` from the release, run it and press **Enter**. Open **ng·pc** from Start.
 2. Connect the 950 with a USB data cable. Follow **Setup** to check your Harmony-NG owner key and firmware. Choose **Later** for optional steps.
 3. On **Remote**, check **Remote input**. **Safe** opens your cache if available. Without a map, you’ll see **Safe · Watch live**. Choose **Remap** under **Screen settings** to build a cache or switch to **Active** to control the connected 950.
 
