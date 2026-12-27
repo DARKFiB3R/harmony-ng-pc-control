@@ -1,9 +1,7 @@
-# ng·pc
+**ng·pc** is built with the ongoing development of Harmony-NG in mind. It lets you mirror and control a Harmony Elite 950 running Harmony-NG from Windows over USB *(currently the only supported remote)*.<br>
+The remote's LCD screen is mirrored live, or you can switch to **cached mode** to explore all screens and menus via a mapped copy of your interface—without sending commands to your devices or triggering Activities.
 
-Control a Harmony Elite 950 running [Harmony-NG](https://github.com/Harmony-NG/harmony-ng) from Windows over USB. Mirror the screen, explore a saved copy of your remote’s menus, back up your Hub and remote, or follow Harmony-NG on GitHub.
-
-**[Download ng·pc v0.2.2 for Windows](https://github.com/DARKFiB3R/harmony-ng-pc-control/releases/tag/v0.2.2)** · **[User guide](docs/user-guide.md)**
-
+**[Download ng·pc v0.2.2 for Windows](https://github.com/DARKFiB3R/harmony-ng-pc-control/releases/tag/v0.2.2)** · **[User guide](docs/user-guide.md)** · **[More features](#more-features)**
 ## Quick start
 
 1. Download `install-ng-pc.exe` from the release, run it and press **Enter**. Open **ng-pc** from Start.
@@ -14,11 +12,13 @@ Every copy includes the 950 simulator. To explore your own menus offline, see [C
 
 <img width="880" height="1145" alt="ng·pc showing the Harmony 950 and its controls" src="docs/screenshot.png" />
 
-## The GitHub tab
+## More features
+
+### The GitHub tab
 
 Track [Harmony-NG](https://github.com/Harmony-NG/harmony-ng) pull requests, checks, reviews and releases. Select **Check now** to refresh. Sign in to comment or review on GitHub. See [GitHub pane controls](docs/user-guide.md#github-pane-controls) to move the page beside the remote or into a separate window.
 
-## Backups
+### Backups
 
 The **Backups** tab saves the Hub's settings and the 950's files to a folder on this PC (`hub` and `950` inside it), without passwords. The folder is `Documents\Harmony-NG backups` unless you set another under *Folder*. Use the overview at the top of **Backups** for quick backups and recent results.
 
