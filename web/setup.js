@@ -7,7 +7,7 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 let api = null;          // { post, get, log, selectTab }
 let view = null;         // the bridge's last answer
-let at = 0;              // index of the step shown
+let at = null;              // index of the step shown
 let open = false;
 let poll = null;
 let hubs = null;         // Hubs found on the network: null = not looked yet, 'looking', or a list
@@ -30,18 +30,20 @@ export function initSetup(opts) {
   $('su-next').onclick = next;
   $('su-back').onclick = () => { if (at > 0) { at--; note = ''; render(); } };
   $('su-later').onclick = later;
-  $('su-close').onclick = close;
-  $('su-resume').onclick = () => show(firstLeft());
-  $('b-setup').onclick = () => show(0);
   $('su-body').addEventListener('click', onBodyClick);
-  refresh().then(() => { if (view && !view.seen) show(0); });
+  refresh().then(() => {
+    if (view && !view.seen && !open) api.selectTab('setup');
+  });
   setInterval(() => { if (!open) refresh(); }, 15000);
 }
 
 async function refresh() {
   try { view = await api.get('/api/setup'); } catch (e) { return; }
-  resumeLine();
-  if (open) render(true);
+  updateSetupCount();
+  if (open && view) {
+    if (at === null) at = view.seen ? firstLeft() : 0;
+    render(true);
+  }
 }
 
 function steps() { return view ? view.steps : []; }
@@ -50,35 +52,34 @@ function needsAction(step) { return step.state === 'missing'; }
 
 function firstLeft() {
   const i = steps().findIndex(needsAction);
-  return i < 0 ? steps().length - 1 : i;
+  return i < 0 ? 0 : i;
 }
 
-function resumeLine() {
+function updateSetupCount() {
   if (!view) return;
   const n = steps().filter(needsAction).length;
-  $('su-line').hidden = !view.seen || n === 0 || open;
-  $('su-left').textContent = `${n} step${n === 1 ? '' : 's'} left`;
+  $('su-left').hidden = !view.seen || n === 0 || open;
+  $('su-left').textContent = String(n);
+  $('tab-btn-setup').title = n ? n + (n === 1 ? ' step left' : ' steps left') : 'Setup guide';
 }
 
-export function show(index) {
-  at = Math.max(0, Math.min(index ?? 0, steps().length - 1));
-  open = true; note = '';
-  $('setup').hidden = false;
-  document.body.classList.add('setup-open');   // the GitHub pane hides while setup covers the console
-  window.dispatchEvent(new Event('resize'));
+export function setupTab(active) {
+  if (open === active) return;
+  open = active;
   clearInterval(poll);
-  poll = setInterval(refresh, 1500);   // local checks only: the key file, the USB link, settings
-  render();
-}
-
-function close() {
-  open = false;
-  $('setup').hidden = true;
-  document.body.classList.remove('setup-open');
-  window.dispatchEvent(new Event('resize'));
-  clearInterval(poll);
-  if (view && !view.seen) api.post('/api/setup', { op: 'seen' }).then((v) => { view = v; resumeLine(); }).catch(() => {});
-  resumeLine();
+  if (open) {
+    if (view && at === null) at = view.seen ? firstLeft() : 0;
+    if (view) render();
+    else $('su-title').textContent = 'Checking setup…';
+    refresh();
+    poll = setInterval(refresh, 1500);
+  } else {
+    if (view && !view.seen) api.post('/api/setup', { op: 'seen' }).then((v) => {
+      view = v;
+      updateSetupCount();
+    }).catch(() => {});
+  }
+  updateSetupCount();
 }
 
 async function later() {
@@ -89,7 +90,11 @@ async function later() {
 
 async function next() {
   const s = steps()[at];
-  if (s.id === 'done') { await api.post('/api/setup', { op: 'seen' }).then((v) => { view = v; }).catch(() => {}); close(); return; }
+  if (s.id === 'done') {
+    at = null;
+    api.selectTab('remote');
+    return;
+  }
   if (s.later && s.state === 'ok') api.post('/api/setup', { op: 'now', step: s.id }).catch(() => {});
   at++; note = ''; render();
 }
@@ -104,7 +109,7 @@ function canNext(s) {
 
 function render(onlyIfChanged) {
   const all = steps();
-  if (!all.length) return;
+  if (at === null || !all.length) return;
   const s = all[at];
   const stamp = JSON.stringify([at, s, all.map((x) => x.state + (x.later ? '*' : '')), view.installing, busy, note, hubs]);
   if (onlyIfChanged && stamp === drawn) return;
@@ -118,8 +123,8 @@ function render(onlyIfChanged) {
   $('su-back').hidden = at === 0;
   $('su-later').hidden = last || !s.can_later || s.state === 'ok' || s.state === 'view_only';
   $('su-next').hidden = !last && !canNext(s);
-  $('su-next').textContent = last ? 'Finish' : s.state === 'view_only' ? 'Continue (view only)' : 'Next';
-  $('su-where').textContent = last ? 'Setup is in Control panel › Setup' : s.state === 'ok' || s.state === 'view_only' ? '' : `Later: ${s.where}`;
+  $('su-next').textContent = last ? 'Done' : s.state === 'view_only' ? 'Continue (view only)' : 'Next';
+  $('su-where').textContent = last ? 'You can return to Setup any time.' : s.state === 'ok' || s.state === 'view_only' ? '' : `Later: ${s.where}`;
   if (s.id === 'hub' && s.state !== 'ok' && hubs === null) findHubs();
 }
 
@@ -175,7 +180,7 @@ function body(s) {
       if (s.state === 'ok') return okBox(esc(s.detail));
       return `<p>Sign in to GitHub once, on the GitHub page inside ng-pc, to see your pull requests and notifications. Your password and codes go straight to GitHub; ng-pc never sees them.</p>
         <div class="btns"><button class="btn primary" data-op="github">Sign in now</button></div>
-        <p class="su-dim">Setup closes while you sign in. Come back with <b>Resume</b> at the top of the window.</p>`;
+        <p class="su-dim">After signing in, return to the <b>Setup</b> tab.</p>`;
     case 'done':
       return '<ul class="su-sum">' + steps().filter((x) => x.id !== 'done').map((x) => {
         const good = x.state === 'ok' || x.state === 'view_only';
@@ -233,6 +238,6 @@ async function onBodyClick(e) {
       return done(api.post('/api/backups/token', { token }));
     }
     case 'root': return done(api.post('/api/settings', { backup_root: $('su-root').value }));
-    case 'github': close(); api.selectTab('github'); $('gh-pane-home')?.click(); return;
+    case 'github': api.selectTab('github'); $('gh-pane-home')?.click(); return;
   }
 }

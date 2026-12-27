@@ -11,19 +11,20 @@
   <section class="remote" id="remote" aria-label="Harmony Elite 950"></section>
   <section class="console" aria-label="Debug console">
     <div class="banner" id="banner"><b id="banner-title">Connecting…</b><span id="banner-detail"></span></div>
-    <div class="su-line" id="su-line" hidden>Setup: <span id="su-left"></span> · <button class="link" id="su-resume">Resume</button></div>
 
     <nav class="tabs" role="tablist">
       <button role="tab" id="tab-btn-remote" data-tab="remote" aria-selected="true">Remote</button>
       <button role="tab" id="tab-btn-github" data-tab="github" aria-selected="false">GitHub <span class="count" id="gh-count" hidden></span></button>
       <button role="tab" id="tab-btn-backups" data-tab="backups" aria-selected="false">Backups</button>
+      <button role="tab" id="tab-btn-setup" data-tab="setup" aria-selected="false" aria-controls="tab-setup">Setup <span class="count" id="su-left" hidden></span></button>
+      <button id="window-wide" hidden aria-pressed="false" title="Switch between Wide and Compact window sizes">Wide</button>
     </nav>
 
     <div class="tab-body" id="tab-remote">
     <div class="remap" id="load-banner" hidden><b id="load-title"></b> <span id="load-why"></span></div>
     <div class="remap" id="remap-banner" hidden>
       <b>The remote's pages may have changed.</b> <span id="remap-why"></span>
-      <div class="btns"><button class="btn primary" id="remap-now">Map the UI now</button><button class="btn" id="remap-later">Later</button>
+      <div class="btns"><button class="btn primary" id="remap-now">Remap</button><button class="btn" id="remap-later">Later</button>
         <span class="hint">until then, guesses are marked as possibly out of date</span></div>
     </div>
     <div class="meters">
@@ -32,79 +33,37 @@
       <div class="meter"><span>Screen</span><b id="m-screen">–</b><span id="m-screen-sub">&nbsp;</span></div>
       <div class="meter"><span>Last frame</span><b id="m-frame">–</b><span id="m-frame-sub">&nbsp;</span></div>
     </div>
-    <div class="predline" id="pred-line"><span class="k">Screen</span> <span class="dot" id="pred-dot">●</span> <span id="pred-text">live</span> <span class="dimc" id="pred-map"></span> <button class="link" id="pred-remap" hidden>Remap</button></div>
+    <div class="predline" id="pred-line"><span class="k">Screen</span> <span class="dot" id="pred-dot">●</span> <span id="pred-text">Live</span> <span class="dimc" id="pred-map"></span> <button class="link" id="pred-remap" hidden>Remap</button></div>
     <div class="mapline" id="map-line" hidden><span class="k">Map</span> <span class="dot">●</span> <span id="map-text"></span> · <button class="link" id="map-stop">Stop</button>
       <div class="bar"><i id="map-bar"></i></div></div>
 
-    <div class="panel">
-      <h3>Control <span id="view-now"></span></h3>
+    <div class="panel" id="remote-controls">
+      <h3 data-key="Control">Remote controls <span id="view-now"></span></h3>
       <div class="btns">
-        <button class="btn primary" id="sw-input" aria-pressed="true">PC control <i class="sw"></i></button>
-        <button class="btn" id="sw-rf" aria-pressed="false">RF keys <i class="sw amb"></i></button>
-        <button class="btn" id="sw-awake" aria-pressed="false">Keep awake <i class="sw"></i></button>
-        <button class="btn" id="b-wake">Wake</button>
-        <button class="btn" id="b-reconnect">Reconnect</button>
+        <button class="btn" id="sw-input" aria-description="Turn off to navigate the cached UI locally. Watch live keeps PC input off. Turn on to return to live control." aria-pressed="false">PC input <i class="sw"></i></button>
+        <button class="btn" id="sw-rf" aria-description="Let PC key presses control devices through the Hub. Off at startup. The RF switch below controls the Hub itself." aria-pressed="false">Hub keys <i class="sw"></i></button>
+        <button class="btn" id="sw-awake" aria-description="Wake the remote after 10 seconds of inactivity to keep its screen on." aria-pressed="false">Keep awake <i class="sw"></i></button>
+        <button class="btn" id="b-wake" aria-description="Wake the remote once. It can go back to sleep as usual.">Wake</button>
+        <button class="btn" id="b-reconnect" aria-description="Restart the USB connection to the remote.">Reconnect</button>
+        <button class="btn" id="controls-help" popovertarget="controls-keys" aria-label="Mouse and keyboard shortcuts" aria-description="Show mouse gestures and keyboard shortcuts.">?</button>
       </div>
-      <div class="row2"><label for="go">Go to</label>
-        <select id="go"></select>
-        <input id="go-index" type="number" min="0" max="65535" value="0" title="Device number, counting from 0" hidden>
-        <button class="btn" id="b-go">Go</button>
-        <span class="hint" id="go-hint">opens the screen directly, no taps</span></div>
-      <div class="row2"><label>While moving</label>
-        <span class="seg" data-setting="moving"><button data-v="settled">Settled only</button><button data-v="2fps">2 fps</button><button data-v="5fps">5 fps</button></span>
-        <span class="hint">the settled frame is always exact</span></div>
-      <div class="row2"><label>Outside changes</label>
-        <span class="seg" data-setting="idle"><button data-v="2s">Check every 2 s</button><button data-v="10s">10 s</button><button data-v="off">Off</button></span>
-        <span class="hint">clock, syncs, a real finger</span></div>
-      <div class="row2"><label>Predicted screen</label>
-        <span class="seg" data-setting="predict"><button data-v="off">Off</button><button data-v="line">Console line</button><button data-v="glow">Line + glow</button></span>
-        <span class="hint">shows the page at once; the real one replaces it</span></div>
-      <div class="row2"><label>Touch trail</label>
-        <span class="seg" data-setting="trail"><button data-v="on">On</button><button data-v="off">Off</button></span>
-        <span class="hint">the red line that follows the mouse on the screen</span></div>
-      <div class="row2"><label>Body</label>
-        <span class="seg" data-setting="body"><button data-v="gloss">Gloss</button><button data-v="flat">Flat</button></span>
-        <label class="inline">Buttons</label>
-        <span class="seg" data-setting="buttons"><button data-v="shaded">Shaded</button><button data-v="flat">Flat</button></span></div>
-      <div class="row2"><label>Setup</label>
-        <button class="btn" id="b-setup">Open setup</button>
-        <span class="hint">the remote's key, helper, Hub, backups and GitHub, step by step</span></div>
-      <div class="row2"><label>Start menu</label>
-        <button class="btn" id="b-shortcut">Add to Start menu</button>
-        <button class="link" id="b-shortcut-remove" hidden>Remove</button>
-        <span class="hint" id="shortcut-hint">then right-click it in Start to pin it</span></div>
-    </div>
-
-    <div class="panel">
-      <h3>Gestures <span>receipts from remote_ui · newest first, last 200</span></h3>
-      <div class="scroll-table" id="gestures-box">
-      <table>
-        <thead><tr><th>#</th><th>what</th><th>where</th><th>ms</th><th>ack</th><th>view after</th><th>receipt</th></tr></thead>
-        <tbody id="gestures"></tbody>
-      </table>
+      <div id="controls-keys" popover aria-label="Mouse and keyboard shortcuts">
+        <h4>Mouse and keyboard</h4>
+        <p>Click to tap. Hold for a long press. Drag or flick to swipe, or use the wheel to scroll.</p>
+        <p>On the Remote tab: <kbd>A</kbd> Activities, <kbd>D</kbd> Devices, <kbd>W</kbd> wake; with Hub keys on, arrows = D-pad, <kbd>Enter</kbd> OK, <kbd>Esc</kbd> Exit, <kbd>M</kbd> Menu.</p>
+        <button class="link" popovertarget="controls-keys" popovertargetaction="hide">Close</button>
       </div>
-    </div>
 
-    <div class="panel grow">
-      <h3>Log <span><button class="link" id="b-uilog">Show remote_ui log</button> · <button class="link" id="b-clear">Clear</button></span></h3>
-      <div class="log" id="log"></div>
-    </div>
-
-    <details class="sec" id="map-sec">
-      <summary>Screen map <b id="map-sum"></b></summary>
-      <div class="sec-head btns"><button class="btn primary" id="map-run">Map the UI</button><button class="btn" id="map-forget">Forget the map</button>
-        <span class="hint">visits every screen with Go-to jumps and home swipes; never taps</span></div>
-      <div class="sec-body scroll-table">
-        <table><thead><tr><th>page</th><th>stored</th><th></th></tr></thead><tbody id="map-pages"></tbody></table>
-      </div>
-    </details>
-
-    <div class="panel">
-      <h3>Tools</h3>
-      <div class="btns">
+      <div class="btns screen-tools">
+        <button class="btn" popovertarget="jump-menu">Open screen ▾</button>
+        <div class="row2" id="jump-menu" popover aria-label="Open screen"><label for="go" aria-description="Jump directly to a screen on the remote.">Screen</label>
+        <select id="go" aria-description="Choose a screen, then click Open to jump straight to it."></select>
+        <input id="go-index" type="number" min="0" max="65535" value="0" aria-label="Device number" aria-description="Device numbers start at 0." hidden>
+        <button class="btn" id="b-go" aria-description="Jump straight to the selected screen on the remote.">Open</button>
+        </div>
         <div class="shot-split">
-          <button class="btn primary" id="b-shot">◉ Save screenshot</button>
-          <button class="btn primary" id="shot-options" popovertarget="shot-menu" aria-label="Screenshot options" title="Screenshot options">▾</button>
+          <button class="btn" id="b-shot">◉ Save screenshot</button>
+          <button class="btn" id="shot-options" popovertarget="shot-menu" aria-label="Screenshot options" title="Screenshot options">▾</button>
           <div id="shot-menu" popover aria-label="Screenshot options" role="group">
             <button data-scale="1" aria-pressed="true">1× <span>240 × 320 px</span></button>
             <button data-scale="2" aria-pressed="false">2× <span>480 × 640 px</span></button>
@@ -117,18 +76,102 @@
         <button class="btn" id="b-copy">⧉ Copy screenshot</button>
         <button class="btn" id="b-refresh">↻ Refresh screen</button>
       </div>
-      <p class="keys-help">Mouse on the screen: click = tap, hold = long press, drag or flick = swipe (sent when you let go), wheel = scroll.
-        Keys (on this tab): <kbd>A</kbd> Activities, <kbd>D</kbd> Devices, <kbd>W</kbd> wake; with RF keys on, arrows = D-pad, <kbd>Enter</kbd> OK, <kbd>Esc</kbd> Exit, <kbd>M</kbd> Menu.</p>
+      <section class="hub-services" aria-label="Hub services">
+        <span id="go-hint" role="status"></span>
+      <div class="service-bar">
+          <h4>Hub services</h4>
+          <button class="btn" id="read-services" aria-description="Read the current settings from the Hub selected in Backups.">Check Hub</button>
+          <button class="btn service" id="svc-ir" aria-disabled="true" aria-description="Check whether the Hub and 950 firmware support a separate IR switch.">IR <span>—</span></button>
+          <button class="btn service" id="svc-rf" aria-disabled="true" aria-description="Read the Hub status first. This switch affects every RF remote paired with the Hub.">RF <span>—</span></button>
+          <button class="btn service" id="svc-bt" aria-disabled="true" aria-description="Read the Hub status first. This switch affects every Bluetooth device paired with the Hub.">Bluetooth <span>—</span></button>
+        </div>
+        <div id="service-note" role="status"></div>
+        <div id="service-confirm" hidden>
+          <p id="service-question"></p>
+          <div class="btns">
+            <button class="btn" id="service-cancel" aria-description="Leave the Hub settings as they are.">Cancel</button>
+            <button class="btn primary" id="service-apply" aria-description="Change this service for everyone using the selected Hub.">Apply</button>
+          </div>
+        </div>
+      </section>
     </div>
-      <div class="panel">
-        <h3>Backups <span id="bk-mini-root"></span></h3>
-        <div class="bk-mini" id="bk-mini"></div>
-        <div class="btns" style="margin-top:7px"><button class="btn" id="bk-mini-more">Settings and list…</button><button class="btn" id="bk-mini-open">Open folder</button></div>
+
+    <div class="panel sized" id="gesture-panel">
+      <h3>Gestures <span>Latest 200 · newest first</span></h3>
+      <div class="scroll-table" id="gestures-box">
+      <table>
+        <thead><tr><th>#</th><th>what</th><th>where</th><th>ms</th><th>ack</th><th>view after</th><th>receipt</th></tr></thead>
+        <tbody id="gestures"></tbody>
+      </table>
       </div>
+    </div>
+
+    <div class="panel sized" id="log-panel">
+      <h3>Log <span><button class="link" id="b-uilog">Show remote_ui log</button> · <button class="link" id="b-clear">Clear</button></span></h3>
+      <div class="log" id="log"></div>
+    </div>
+
+    <details class="sec" id="map-sec">
+      <summary>Screen settings <b id="map-sum"></b></summary>
+      <div class="sec-head btns"><button class="btn primary" id="map-run" title="Lock PC input off, read changed display files from the 950 and rebuild the local UI cache.">Remap</button><button class="btn" id="map-forget">Forget the map</button>
+        <span class="hint">Remap locks PC input off. It reads the 950 over USB and simulates navigation locally. You can navigate the cached UI while disconnected.</span></div>
+      <div class="sec-body scroll-table">
+        <table><thead><tr><th>page</th><th>stored</th><th></th></tr></thead><tbody id="map-pages"></tbody></table>
+      </div>
+      <div id="display-updates">
+        <h4>Live updates</h4>
+        <div class="row2"><label>During motion</label>
+          <span class="seg" data-setting="moving" role="group" aria-label="During motion">
+            <button data-v="settled" aria-description="Wait until the animation ends, then show the final screen.">Final frame</button>
+            <button data-v="2fps" aria-description="Show up to two frames per second during animations, then the final screen.">2 fps</button>
+            <button data-v="5fps" aria-description="Show up to five frames per second during animations, then the final screen.">5 fps</button>
+          </span></div>
+        <div class="row2"><label>Check remote</label>
+          <span class="seg" data-setting="idle" role="group" aria-label="Check remote">
+            <button data-v="2s" aria-description="Check every 2 seconds for changes on the remote, including taps, clock updates and Hub syncs.">Every 2 s</button>
+            <button data-v="10s" aria-description="Check for clock updates, Hub syncs and taps on the remote every 10 seconds.">Every 10 s</button>
+            <button data-v="off" aria-description="Stop checking in the background. Use Refresh screen to see changes made on the remote.">Off</button>
+          </span></div>
+        <div class="row2"><label>Screen prediction</label>
+          <span class="seg" data-setting="predict" role="group" aria-label="Screen prediction">
+            <button data-v="off" aria-description="Wait for the remote to send the next screen.">Off</button>
+            <button data-v="line" aria-description="Preview the expected screen while waiting for the live image. The status line shows when it’s a prediction.">Status only</button>
+            <button data-v="glow" aria-description="Add an amber edge for a predicted screen and a grey edge while waiting for an unknown screen.">Status + glow</button>
+          </span></div>
+      </div>
+    </details>
+
+    <div id="remote-options">
+      <details id="remote-look">
+        <summary>Appearance</summary>
+        <div class="control-pair">
+          <div class="row2"><label>Case finish</label>
+            <span class="seg" data-setting="body" role="group" aria-label="Case finish">
+              <button data-v="gloss" aria-description="Show reflections on the remote’s case in ng·pc.">Gloss</button>
+              <button data-v="flat" aria-description="Show the case without reflections.">Flat</button>
+            </span></div>
+          <div class="row2"><label>Button style</label>
+            <span class="seg" data-setting="buttons" role="group" aria-label="Button style">
+              <button data-v="shaded" aria-description="Give the buttons on the PC a raised appearance.">Shaded</button>
+              <button data-v="flat" aria-description="Show the buttons without shading.">Flat</button>
+            </span></div>
+          <div class="row2"><label>Pointer trail</label>
+            <span class="seg" data-setting="trail" role="group" aria-label="Pointer trail">
+              <button data-v="on" aria-description="Show a red trail when you press or drag on the mirrored screen.">On</button>
+              <button data-v="off" aria-description="Hide the red line when you press or drag.">Off</button>
+            </span></div>
+        </div>
+      </details>
+    </div>
     </div>
 
     <div class="tab-body" id="tab-backups" hidden>
       <div class="gh-body">
+      <div class="panel">
+        <h3>Backup overview <span id="bk-mini-root"></span></h3>
+        <div class="bk-mini" id="bk-mini"></div>
+        <div class="btns" style="margin-top:7px"><button class="btn" id="bk-mini-open">Open remote folder</button></div>
+      </div>
       <div class="panel">
         <h3>Hub <span id="bk-hub-status"></span></h3>
         <div class="row2"><label for="bk-hub-addr">Address</label><input id="bk-hub-addr" class="txt" placeholder="http://192.168.1.10:8089"><button class="btn" id="bk-hub-addr-save">Save</button></div>
@@ -187,8 +230,13 @@
         <button data-sub="issues">Issues</button>
       </nav>
       <div class="gh-body" id="gh-body"><p class="dimc">Waiting for the first check…</p></div>
+      <div class="gh-away" id="gh-away" hidden>
+        <span>GitHub is in a separate window.</span>
+        <button class="btn" id="gh-show">Show window</button>
+        <button class="btn" id="gh-return">Return to tab</button>
+      </div>
       <div class="panel gh-pane-panel" id="gh-pane-panel">
-      <h3>GitHub <span class="gh-pane-head"><span class="gh-pane-title" id="gh-pane-title"></span><button class="link" id="gh-pane-back" hidden>‹ Back</button><button class="link" id="gh-pane-browser" hidden>Open in browser</button><button class="link" id="gh-pane-close" hidden>Close</button></span></h3>
+      <h3>GitHub <span class="gh-pane-head"><span class="gh-pane-title" id="gh-pane-title"></span><button class="link" id="gh-pane-back" hidden>‹ Back</button><button class="link" id="gh-pane-browser" hidden>Open in browser</button><button class="btn" id="gh-dock" hidden>Dock right</button><button class="btn" id="gh-float" hidden>Detach</button><button class="link" id="gh-pane-close" hidden>Close</button></span></h3>
       <div class="gh-repos" id="gh-repos"></div>
       <div class="gh-ask" id="gh-ask" hidden>Open this link in your browser? <span class="gh-ask-url" id="gh-ask-url"></span>
         <button class="btn gh-open" id="gh-ask-open">Open in browser</button><button class="link" id="gh-ask-cancel">Cancel</button></div>
@@ -203,17 +251,20 @@
       </div>
       </div>
     </div>
-    <div class="setup" id="setup" hidden role="dialog" aria-modal="true" aria-labelledby="su-title">
+    <div class="tab-body" id="tab-setup" role="tabpanel" aria-labelledby="tab-btn-setup" hidden>
+      <div class="setup" id="setup" aria-labelledby="su-title">
       <div class="su-card">
-        <div class="su-top"><div class="su-bar" id="su-bar" aria-hidden="true"></div><button class="link su-x" id="su-close" title="Close setup (Resume brings it back)">✕</button></div>
+        <div class="su-top"><div class="su-bar" id="su-bar" aria-hidden="true"></div></div>
         <div class="su-count" id="su-count"></div>
         <h2 class="su-title" id="su-title"></h2>
         <div class="su-body" id="su-body"></div>
         <div class="su-foot"><span class="su-where" id="su-where"></span>
-          <span class="btns"><button class="btn" id="su-back">Back</button><button class="btn" id="su-later">Later</button><button class="btn primary" id="su-next">Next</button></span></div>
+          <span class="btns"><button class="btn" id="su-back" hidden>Back</button><button class="btn" id="su-later" hidden>Later</button><button class="btn primary" id="su-next" hidden>Next</button></span></div>
+      </div>
       </div>
     </div>
   </section>
+  <aside id="gh-side" aria-label="GitHub" hidden></aside>
 </main>
 <script type="module" src="app.js"></script>
 </body>

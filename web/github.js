@@ -229,7 +229,8 @@ function notify(events, afterGap) {
     n.onclick = () => {
       window.focus();
       if (e.url) openLink(e.url, e.id);
-      selectTab('github'); sub = e.url ? 'you' : 'timeline'; draw();
+      if (!e.url || !linksHere() || position === 'tab') selectTab('github');
+      sub = e.url ? 'you' : 'timeline'; draw();
       n.close();
     };
   }
@@ -246,12 +247,72 @@ let ghPage = null;          // what the pane shows (null: nothing yet)
 let ghBack = false;
 let askUrl = null;          // a non-GitHub link the pane asked about
 
+let position = 'tab';
+let paneControls = false;
+
+// Restore once, after tab selection settles so an explicit link wins.
+const lastPageKey = 'gh-last-page';
+let visitedPane = false;
+function rememberPage(url) {
+  try {
+    const page = new URL(url);
+    if (page.origin !== 'https://github.com' || page.username || page.password) return;
+    if (/^\/(?:login|logout|sessions|oauth|password_reset|signup)(?:\/|$)/.test(page.pathname)) return;
+    localStorage.setItem(lastPageKey, page.href);
+  } catch { /* A blocked storage write must not interrupt navigation. */ }
+}
+
+function ensurePage() {
+  visitedPane = true;
+  if (ghPage) return;
+  const last = localStorage.getItem(lastPageKey);
+  if (last?.startsWith('https://github.com/')) openInPane(last);
+  else $('gh-pane-home').click();
+}
+
+function firstVisit() {
+  if (!visitedPane && !$('tab-github').hidden) {
+    visitedPane = true;
+    if (linksHere()) ensurePage();
+  }
+}
+
+function requestPosition(mode) {
+  host.postMessage({ type: 'position', mode, dpr: devicePixelRatio });
+}
+
+// Only move the placeholder. The host keeps the same WebView and navigation stack.
+function showPosition(mode) {
+  const panel = $('gh-pane-panel');
+  const docked = mode === 'right';
+  position = mode;
+  document.body.classList.toggle('gh-docked', docked);
+  document.body.classList.toggle('gh-floating', mode === 'float');
+  $('gh-side').hidden = !docked;
+  $('gh-away').hidden = mode !== 'float';
+  const parent = docked ? $('gh-side') : $('tab-github');
+  if (panel.parentElement !== parent) parent.append(panel);
+  // Keep shortcuts accessible from the GitHub tab while its page is detached.
+  if (mode === 'float') $('gh-away').prepend($('gh-repos'));
+  else if ($('gh-repos').parentElement !== panel) panel.querySelector('h3').after($('gh-repos'));
+  panel.hidden = mode === 'float';
+  $('gh-dock').textContent = docked ? 'Return to tab' : 'Dock right';
+  if (panel.classList.contains('closed')) panel.querySelector('h3').click();
+  if (mode === 'tab') {
+    selectTab('github');
+    panel.scrollIntoView({ block: 'nearest' });
+  } else if (document.body.dataset.tab === 'github') selectTab('remote');
+  paneState();
+}
+
 function paneState() {
   const open = !!ghPage;
   $('gh-pane-empty').hidden = open;
   $('gh-pane-back').hidden = !open || !ghBack;
   for (const id of ['gh-pane-browser', 'gh-pane-close']) $(id).hidden = !open;
   $('gh-ask').hidden = !askUrl;
+  $('gh-dock').hidden = !paneControls;
+  $('gh-float').hidden = !paneControls;
   sendBox();
 }
 
@@ -259,13 +320,18 @@ function paneState() {
 function sendBox() {
   if (!host) return;
   const r = $('gh-pane').getBoundingClientRect();
-  const visible = !!ghPage && !$('tab-github').hidden && !$('gh-pane-panel').classList.contains('closed') && r.height > 40
+  const clip = $('tab-github').getBoundingClientRect();
+  const inTab = !$('tab-github').hidden && r.top >= clip.top - 1 && r.bottom <= clip.bottom + 1;
+  const visible = !!ghPage && position !== 'float' && (position === 'right' || inTab) && !$('gh-pane-panel').classList.contains('closed') && r.height > 40
     && !document.body.classList.contains('setup-open');   // the welcome setup covers the console
   host.postMessage({ type: 'pane', x: r.left + 1, y: r.top + 1, w: r.width - 2, h: r.height - 2, dpr: devicePixelRatio, visible });
 }
 
 function openInPane(url) {
   if (!host) { post('/api/gh/open', { url }).catch((err) => log('warn', err.message)); return; }
+  if ($('gh-pane-panel').classList.contains('closed')) $('gh-pane-panel').querySelector('h3').click();
+  if (position === 'tab') $('gh-pane-panel').scrollIntoView({ block: 'nearest' });
+  visitedPane = true;
   ghPage = url;
   host.postMessage({ type: 'open', url });
   paneState();
@@ -274,7 +340,10 @@ function openInPane(url) {
 function openLink(url, id) {
   const here = linksHere() && !!host;
   post('/api/gh/open', { url, id, in_pane: here }).catch((err) => log('warn', err.message));
-  if (here) { selectTab('github'); openInPane(url); }
+  if (here) {
+    if (position === 'tab') selectTab('github');
+    openInPane(url);
+  }
 }
 
 // ---- repo shortcuts above the pane: Harmony-NG, your fork, and any you add (kept in this window)
@@ -334,9 +403,23 @@ function initPane() {
   }
   host?.addEventListener('message', (e) => {
     const m = e.data || {};
-    if (m.type === 'gh') {
+    if (m.type === 'host' && m.paneModes) {
+      paneControls = true;
+      paneState();
+    } else if (m.type === 'width') {
+      $('window-wide').hidden = false;
+      $('window-wide').textContent = m.wide ? 'Compact' : 'Wide';
+      $('window-wide').setAttribute('aria-pressed', String(m.wide));
+      document.body.classList.toggle('window-wide', m.wide);
+      sendBox();
+    } else if (m.type === 'position') {
+      showPosition(m.mode);
+    } else if (m.type === 'paneAction') {
+      if (m.action === 'browser') $('gh-pane-browser').click();
+    } else if (m.type === 'gh') {
       if (!m.url || m.url === 'about:blank') return;
       ghPage = m.url;
+      rememberPage(m.url);
       ghBack = !!m.canGoBack;
       $('gh-pane-title').textContent = (m.title || '').replace(/ · GitHub$/, '');
       paneState();
@@ -348,6 +431,8 @@ function initPane() {
           .catch((err) => log('warn', `Could not save the GitHub username: ${err.message}`));
       }
     } else if (m.type === 'askExternal') {
+      if (position === 'float') requestPosition('tab');
+      else if (position === 'tab' && $('tab-github').hidden) selectTab('github');
       askUrl = m.url;
       $('gh-ask-url').textContent = m.url;
       paneState();
@@ -355,9 +440,24 @@ function initPane() {
       post('/api/note', { level: 'warn', text: `GitHub pane: the view stopped (${m.kind}); open a page to start it again` }).catch(() => {});
     }
   });
+  // Return and arrow keys here belong to GitHub, even with the Remote tab selected.
+  $('gh-side').addEventListener('keydown', (event) => event.stopPropagation());
+  $('window-wide').onclick = () => host.postMessage({ type: 'toggleWide' });
+  $('gh-dock').onclick = () => {
+    if (position !== 'right') ensurePage();
+    requestPosition(position === 'right' ? 'tab' : 'right');
+  };
+  $('gh-float').onclick = () => {
+    ensurePage();
+    requestPosition('float');
+  };
+  $('gh-return').onclick = () => requestPosition('tab');
+  $('gh-show').onclick = () => requestPosition('float');
   host?.postMessage({ type: 'hello' });
+  new MutationObserver(sendBox).observe(document.body, { attributes: true, attributeFilter: ['class'] });
   new ResizeObserver(sendBox).observe($('gh-pane'));
-  new MutationObserver(sendBox).observe($('tab-github'), { attributes: true, attributeFilter: ['hidden'] });
+  queueMicrotask(firstVisit);
+  new MutationObserver(() => { firstVisit(); sendBox(); }).observe($('tab-github'), { attributes: true, attributeFilter: ['hidden'] });
   new MutationObserver(sendBox).observe($('gh-pane-panel'), { attributes: true, attributeFilter: ['class'] });
   addEventListener('resize', sendBox);
   matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener?.('change', sendBox);   // moved to another monitor
@@ -368,7 +468,14 @@ function initPane() {
   drawRepos();
   $('gh-pane-back').onclick = () => host?.postMessage({ type: 'back' });
   $('gh-pane-browser').onclick = () => post('/api/gh/open', { url: ghPage }).catch((err) => log('warn', err.message));
-  $('gh-pane-close').onclick = () => { ghPage = null; ghBack = false; host?.postMessage({ type: 'close' }); $('gh-pane-title').textContent = ''; paneState(); };
+  $('gh-pane-close').onclick = () => {
+    ghPage = null;
+    ghBack = false;
+    askUrl = null;
+    host?.postMessage({ type: 'close' });
+    $('gh-pane-title').textContent = '';
+    paneState();
+  };
   $('gh-ask-open').onclick = () => { host?.postMessage({ type: 'external', url: askUrl }); askUrl = null; paneState(); };
   $('gh-ask-cancel').onclick = () => { askUrl = null; paneState(); };
   $('gh-links').addEventListener('click', (e) => {

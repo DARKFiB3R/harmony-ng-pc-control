@@ -14,7 +14,6 @@ export function initBackups(opts) {
   $('bk-hub-open').onclick = () => api.post('/api/backups/open', { source: 'hub' }).catch((e) => api.log('warn', e.message));
   $('bk-950-open').onclick = () => api.post('/api/backups/open', { source: '950' }).catch((e) => api.log('warn', e.message));
   $('bk-mini-open').onclick = $('bk-950-open').onclick;
-  $('bk-mini-more').onclick = () => api.selectTab('backups');
   $('bk-hub-addr-save').onclick = () => api.post('/api/settings', { hub_address: $('bk-hub-addr').value })
     .then(() => api.log('info', 'Hub address saved')).catch((e) => api.log('warn', e.message));
   $('bk-hub-token-save').onclick = () => {
@@ -40,7 +39,7 @@ export function initBackups(opts) {
     });
   }
   // the screen map
-  const mapRun = (keys) => api.post('/api/map/run', keys ? { keys } : {}).catch((e) => api.log('warn', e.message));
+  const mapRun = () => api.post('/api/map/run', {}).catch((e) => api.log('warn', e.message));
   $('map-run').onclick = () => mapRun();
   $('remap-now').onclick = () => mapRun();
   $('pred-remap').onclick = () => mapRun();
@@ -51,7 +50,7 @@ export function initBackups(opts) {
   };
   $('map-pages').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-key]');
-    if (b) mapRun([b.dataset.key]);
+    if (b) mapRun();
   });
   $('map-sec').addEventListener('toggle', () => { if ($('map-sec').open) loadPages(); });
 }
@@ -134,7 +133,7 @@ export function backupsEvent(v) {
   if (document.activeElement !== $('bk-root-in')) $('bk-root-in').value = v.root;
   $('bk-mini-root').textContent = v.root.replace(/^(.{3}).*(\\[^\\]+)$/, '$1…$2');
 
-  // the compact panel on the Remote tab
+  // Summary and quick actions on the Backups tab.
   const mini = $('bk-mini');
   const sched = { daily: 'daily if changed', weekly: 'weekly if changed', off: 'automatic off', 'weekly+changes': 'weekly + after changes' };
   const autos = (list) => list.filter((m) => m.kind === 'auto').length;
@@ -160,10 +159,15 @@ export function mapEvent(st) {
   // Screen line: amber when out of date, with a Remap link
   const pm = $('pred-map');
   pm.textContent = `· map: ${st.theme_pages} page${st.theme_pages === 1 ? '' : 's'}` + (st.stale ? `, ${st.stale} may be out of date` : '');
+  if (st.offline?.ready) {
+    const p = st.offline;
+    $('map-sum').textContent = pm.textContent = p.activities + ' activities · ' + p.devices + ' devices · ' + (p.theme || '950') + (p.stale ? ' · needs refresh' : ' · offline');
+  }
+  for (const id of ['map-run','remap-now','pred-remap']) $(id).disabled=!!st.running;
   pm.className = st.reasons.length ? 'ambc' : 'dimc';
   // Always reachable: "Remap" when something changed, "Map the UI" otherwise.
   $('pred-remap').hidden = !!st.running;
-  $('pred-remap').textContent = st.reasons.length ? 'Remap' : 'Map the UI';
+  $('pred-remap').textContent = 'Remap';
   // banner, unless put off with Later or mapping now
   const show = st.reasons.length && !st.later && !st.running;
   $('remap-banner').hidden = !show;
@@ -182,12 +186,13 @@ export function mapProgress(p) {
   const line = $('map-line');
   if (!p.running) {
     line.hidden = true;
-    api.log('info', p.stopped ? `mapping stopped after ${p.i} of ${p.n} steps` : `mapping done: ${p.n} steps`);
+    if (p.offline) api.log(p.stopped ? 'warn' : 'info', p.message);
+    else api.log('info', p.stopped ? `mapping stopped after ${p.i} of ${p.n} steps` : `mapping done: ${p.n} steps`);
     if ($('map-sec').open) loadPages();
     return;
   }
   line.hidden = false;
-  $('map-text').textContent = `mapping ${p.i} of ${p.n} · ${p.label}` + (p.eta_s != null ? ` · ${p.eta_s} s left` : '');
+  $('map-text').textContent = p.label;
   $('map-bar').style.width = `${Math.round((100 * (p.i - 1)) / p.n)}%`;
   $('pred-remap').hidden = true;
   $('remap-banner').hidden = true;
@@ -195,6 +200,12 @@ export function mapProgress(p) {
 
 function drawPages(st) {
   const tb = $('map-pages');
+  if (st.offline?.ready) {
+    tb.replaceChildren();
+    tb.closest('table').hidden = true;
+    return;
+  }
+  tb.closest('table').hidden = false;
   const pages = (st.pages_list || []).slice().sort((a, b) => a.label.localeCompare(b.label) ||
     a.key.localeCompare(b.key, undefined, { numeric: true }));
   tb.replaceChildren(...pages.map((p) => {
@@ -214,7 +225,7 @@ function drawPages(st) {
     const age = el('span', p.stale ? 'ambc' : 'okc', p.stale ? `may be out of date (${p.stale})` : ago(p.seen));
     let act;
     if (p.route) { act = el('button', 'link', 'remap'); act.dataset.key = p.key; }
-    else { act = el('span', 'dimc', 'no direct way'); act.title = 'Only pages a Go-to jump has reached can be remapped on their own; Map the UI covers the rest.'; }
+    else { act = el('span', 'dimc', 'no direct way'); act.title = 'Only pages a Go-to jump has reached can be remapped on their own; Remap checks all display files at once.'; }
     return row([label, age, act]);
   }));
   if (!pages.length) tb.append(row([el('span', 'dimc', 'nothing mapped for this theme yet'), '', '']));

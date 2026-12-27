@@ -16,3 +16,4 @@ host/bin/
 .webview/
 # the remote helper binary is never committed (see setup_check.py); releases ship it only once it can be rebuilt publicly
 remote/*.armv5
+.local-950/

@@ -25,6 +25,7 @@ import argparse
 import hashlib
 import http.server
 import json
+import tarfile
 import os
 from pathlib import Path
 import queue
@@ -40,12 +41,14 @@ import threading
 import time
 import urllib.parse
 import webbrowser
+import base64
 import zlib
 
 import backups
 import github_watch
 import hub_discovery
 import screen_map
+import offline_map
 import setup_check
 import lzo1x
 
@@ -100,12 +103,6 @@ HELPER_VERSION = "remote-ui-automation-v1"
 MOVING_FRAME_INTERVAL = {"settled": None, "2fps": 0.5, "5fps": 0.2}
 IDLE_INTERVAL = {"2s": 2.0, "10s": 10.0, "off": None}
 PREDICT = ("off", "line", "glow")   # predicted screen: off, console line only, line plus glow round the screen
-# Map the UI visits these with Go-to jumps, then each device page by number. Left out:
-# "updates" (the update page may start a check).
-MAP_STEPS = ("activities", "activity-commands", "numpad", "favorites", "gestures", "devices", "settings",
-             "preferences", "display", "controls", "power", "system", "themes", "graphic-themes",
-             "colour-themes", "wallpaper", "theme-schedule", "day-theme", "night-theme")
-MAX_DEVICES = 64     # Map the UI opens device pages 1, 2, 3... until the remote refuses one, at most this many
 DEFAULT_SETTINGS = {"body": "gloss", "buttons": "shaded", "moving": "2fps", "idle": "2s", "github": "1m", "predict": "line", "trail": "on",
                     "hub_address": "", "backup_root": "", "github_user": "", "backup_hub": "daily", "backup_950": "weekly+changes", "backup_950_size": "most",
                     # Setup: the key file the user picked ("" = find Harmony-NG's), whether the welcome
@@ -321,7 +318,7 @@ def canonical(action, rf_enabled):
             raise ValueError(f"key {code} is not on the 950")
         ms = numeric(action.get("ms", 60), 20, MAX_MS, "ms")
         if code not in POSSIBLY_LOCAL and not rf_enabled:
-            raise PermissionError(f"{KEY_NAMES[code]} goes to the Hub over RF: turn RF keys on to send it")
+            raise PermissionError(f"{KEY_NAMES[code]} goes to the Hub over RF: turn Hub keys on to send it")
         return f"key {code} {ms}", rf_enabled
     if kind == "go":
         dest = action.get("dest")
@@ -450,6 +447,7 @@ class BackupRunner:
         self.ctl, self.store, self.token_path = ctl, backups.Store(root), token_path
         self.remote_argv = remote_argv          # callable: SSH argv without the remote command
         self.lock = threading.Lock()
+        self.service_lock = threading.Lock()
         self.busy = {"hub": None, "950": None}  # what's running, for the window
         self.error = {"hub": None, "950": None}
         self.tried = {"hub": 0.0, "950": 0.0}   # last automatic try, so a failing one waits an hour
@@ -483,6 +481,61 @@ class BackupRunner:
         self.remote_changed = bool(ref) and (ref.get("ui_md5") != info.get("ui_md5") or ref.get("conf_md5") != info.get("conf_md5"))
         if self.remote_changed:
             self.poke.set()
+
+    def hub_services(self, body):
+        """Read the Hub's service flags or change one explicit flag and read it back."""
+        if self.sim:
+            raise ValueError("Hub services are unavailable in the simulator.")
+        address = self.ctl.settings.get("hub_address", "")
+        if not address or not self.token_path.exists():
+            raise ValueError("Set up the Hub address and admin token in Backups first.")
+        if not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:\d{1,5})?", address):
+            raise ValueError("Check the saved Hub address in Backups.")
+        token = backups.load_token(self.token_path)
+        if not token:
+            raise ValueError("Save the Hub admin token again in Backups.")
+
+        flags = {"rf": "rf_enabled", "bt": "bt_enabled"}
+        if body:
+            if (set(body) != {"service", "enabled", "address"}
+                    or body["service"] not in ("rf", "bt", "ir")
+                    or type(body["enabled"]) is not bool):
+                raise ValueError("Choose IR, RF or Bluetooth and an on/off state.")
+            if body["address"] != address:
+                raise PermissionError("The selected Hub changed. Read its status again.")
+
+        def read():
+            data = backups.hub_services_request(address, token)
+            state = {k: data.get(v) if type(data.get(v)) is bool else None for k, v in flags.items()}
+            state["ir"] = None
+            # Older Hubs lack IR. Only the dedicated IR endpoint checks the handset as well.
+            if "ir_hub_enabled" in data:
+                if state["rf"] is False or data.get("rf_running") is False:
+                    state["ir_note"] = "The Hub needs RF to confirm the 950’s IR setting."
+                else:
+                    try:
+                        ir = backups.hub_services_request(address, token, "ir")
+                    except backups.HubError:
+                        state["ir_note"] = "Unable to check IR on the remote and Hub. Refresh the Hub status."
+                    else:
+                        state["ir"], state["ir_note"] = backups.ir_status(ir)
+            return state
+
+        with self.service_lock:
+            current = read()
+            if body:
+                service, enabled = body["service"], body["enabled"]
+                if current[service] is None:
+                    raise ValueError("The Hub could not verify this switch. Read its status again.")
+                # Repeated enable requests restart RF. Only send a real change.
+                if current[service] != enabled:
+                    response = backups.hub_services_request(address, token, service, enabled)
+                    if service == "ir" and backups.ir_status(response)[0] is not enabled:
+                        raise PermissionError("IR may have changed on only some outputs. Check the remote and Hub again.")
+                    current = read()
+                    if current[service] is not enabled:
+                        raise PermissionError("The Hub did not confirm the change. Check its status again.")
+            return {"address": address, **current}
 
     def set_token(self, token):
         token = (token or "").strip()
@@ -561,9 +614,92 @@ class BackupRunner:
 
 # ------------------------------------------------------------------ the controller
 
+def local_commands(root):
+    """Project a local 950 backup onto display strings only. Never extract or dispatch actions."""
+    archives = (Path(root) / "950").glob("*.tar.gz")
+    for path in sorted(archives, reverse=True):
+        try:
+            with tarfile.open(path, "r:gz") as archive:
+                for item in archive:
+                    if (item.name.split("/")[-1] != "remote_rf_config.json"
+                            or not item.isfile() or not 0 < item.size <= 16 * 1024 * 1024):
+                        continue
+                    with archive.extractfile(item) as stream:
+                        config = json.load(stream)
+                    rows = {}
+                    for b in config["buttons"]:
+                        if b.get("ctype") == 1:
+                            rows.setdefault(str(b["ctx"]), []).append(b)
+                    pages = []
+                    for a in config["activities"]:
+                        buttons = sorted(rows.get(str(a["id"]), []), key=lambda b: int(b["bidx"]))
+                        pages.append((str(a["name"]), [str(b.get("label") or "Unnamed") for b in buttons]))
+                    if pages:
+                        return pages
+        except (OSError, tarfile.TarError, ValueError, TypeError, KeyError, AttributeError, EOFError):
+            continue
+    return []
+
+
+# Same first-match order as the 950's resolve_button_icon for activity labels.
+# Numeric labels are keypad digits, never stock asset IDs.
+COMMAND_ICONS = (
+    (("power", "pwr", "standby"), "116"),
+    (("next", "skipfwd", "skip+"), "144"),
+    (("prev", "skiprev", "skip-"), "143"),
+    (("home",), "195"),
+    (("menu",), "90"),
+    (("back", "return"), "39"),
+    (("search",), "135"),
+    (("tv",), "tv"),
+    (("red",), "127"),
+)
+
+
+def command_icons(labels):
+    icons = {}
+    for label in dict.fromkeys(labels):
+        lower = label.lower()
+        for terms, asset in COMMAND_ICONS:
+            if any(term in lower for term in terms):
+                try:
+                    png = (HERE / "preview-icons" / (asset + ".png")).read_bytes()
+                    icons[label] = base64.b64encode(png).decode("ascii")
+                except OSError:
+                    pass
+                break
+    return icons
+
+
+def command_art(root, theme):
+    """Read only the Neon display assets from a local 950 archive."""
+    if theme != "theme-neon":
+        return {}
+    files = {"body": "fonts/main_xlarge.faa", "heading": "fonts/title_large.faa",
+             "wall": "backgrounds/neon-1.png"}
+    for path in sorted((Path(root) / "950").glob("*.tar.gz"), reverse=True):
+        try:
+            with tarfile.open(path, "r:gz") as archive:
+                art = {}
+                for key, filename in files.items():
+                    item = archive.getmember(f"./themes/{theme}/{filename}")
+                    if not item.isfile() or not 0 < item.size <= 262144:
+                        return {}
+                    with archive.extractfile(item) as stream:
+                        art[key] = base64.b64encode(stream.read()).decode("ascii")
+                return art
+        except (KeyError, OSError, tarfile.TarError, EOFError):
+            continue
+    return {}
+
+
 class Controller:
     def __init__(self, argv_factory, bus, screens=None):
         self.argv_factory = argv_factory
+        self.profile = None
+        self.profile_watch = 0
+        self.map_note = ""
+        self.remap_gate = threading.Lock()
         self.map = screens       # screen_map.ScreenMap, or None
         self.pc_ip = PC_IP       # None with the simulator: there is no USB link to wait for
         self.bus = bus
@@ -573,12 +709,16 @@ class Controller:
             self.settings.update({k: v for k, v in saved.items() if k in DEFAULT_SETTINGS})
         except (OSError, ValueError):
             pass
-        self.rf = False          # never persisted: every start begins with RF keys off
+        self.rf = False          # never persisted: every start begins with Hub keys off
         self.hostkey_changed = False   # the remote's host key differs from the recorded one (Setup offers to trust it)
         self.view_only = False         # connected, but no automation service or helper: the screen only
         self.helper_busy = False       # Setup is installing the helper
         self.helper_failed_at = None   # when an automatic reinstall last failed (no retry loop)
         self.keep_awake = False
+        self.input_gate = threading.Lock()
+        self.command_preview = None
+        self.preview_art = {}
+        self.input_epoch = 0
         self.input_on = True
         self.visible = True
         self.connected = False
@@ -663,13 +803,16 @@ class Controller:
         while not self.stop.is_set():
             if self.connected:
                 self.stop.wait(1.0)
+                if self.profile and self.profile.stamp and self.connected and not self.map_running and time.monotonic() >= self.profile_watch:
+                    self.profile_watch = time.monotonic() + 120
+                    threading.Thread(target=self.probe_profile, daemon=True).start()
                 if (self.status == "online" and not self.in_gesture.is_set() and not self.moving and self.scr and
                         (self.irq_prev is None or time.monotonic() - self.irq_prev[1] >= 10)):
                     try:
                         self.check_irq()
                     except (ChannelError, OSError, ValueError) as exc:
                         self.log("warn", f"couldn't read the remote's USB interrupts: {exc}")
-                if (self.status == "online" and time.monotonic() - self.conf_at > 300 and not self.in_gesture.is_set()
+                if (self.status == "online" and time.monotonic() - self.conf_at > 60 and not self.in_gesture.is_set()
                         and not self.moving and self.scr):
                     try:
                         self.check_conf()
@@ -763,7 +906,7 @@ class Controller:
         self.view_only = hello.get("service") == "0" or hello.get("version") != HELPER_VERSION
         if hello.get("service") == "0":
             self.set_status("viewonly", "This remote's firmware has no automation service, so ng-pc shows its screen "
-                                        "but can't press anything. See Control panel › Setup.")
+                                        "but can't press anything. See the Setup tab.")
         elif (hello.get("version") != HELPER_VERSION and hello.get("builtin") != "yes" and setup_check.HELPER_FILE.is_file()
               and self.settings.get("helper_auto") == "yes" and not self.helper_busy
               and (self.helper_failed_at is None or time.monotonic() - self.helper_failed_at > 600)):
@@ -771,7 +914,7 @@ class Controller:
             threading.Thread(target=self.install_helper, daemon=True).start()
             self.set_status("helper", "Putting ng-pc's input helper back on the remote…")
         elif hello.get("version") != HELPER_VERSION:
-            self.set_status("helper", "View only: remote control needs one more step. See Control panel › Setup.")
+            self.set_status("helper", "View only: remote control needs one more step. See the Setup tab.")
         elif hello.get("lzop") != "yes":
             self.set_status("nolzop", "/data/busybox has no lzop applet, so the screen can't be mirrored.")
         elif hello.get("stride", "480").isdigit() and int(hello["stride"]) < W * 2:
@@ -784,6 +927,7 @@ class Controller:
     def drop(self, why):
         if self.connected or self.inp:
             self.log("error", f"link lost: {why}")
+        self.profile_watch = 0
         self.connected = False
         for ch in (self.inp, self.scr):
             if ch:
@@ -937,10 +1081,13 @@ class Controller:
         return st
 
     def poll_state(self):
+        gesture = self.gesture_no
         t0 = time.monotonic()
         with self.scr.lock:
             self.scr.send("pcc_state")
             lines, _ = self.scr.lines_until("@@END", t0 + 10)
+        if self.in_gesture.is_set() or gesture != self.gesture_no:
+            return
         for line in lines:
             if line.startswith("S "):
                 self.parse_state(line)
@@ -949,11 +1096,13 @@ class Controller:
             self.poke.set()  # settled: fetch the final frame now
 
     def check_screen(self):
+        # A poll may still be reading the previous picture while a gesture runs.
+        gesture = self.gesture_no
+        state_line = None
         t0 = time.monotonic()
         stride = int(self.hello.get("stride") or 480)
         frame = None
         nbytes = 0
-        busy = None
         unchanged = False
         with self.scr.lock:
             ch = self.scr
@@ -964,10 +1113,7 @@ class Controller:
                 line = ch.out.readline(deadline)
                 if line.startswith("S "):
                     rtt = 1000 * (time.monotonic() - t0)
-                    try:
-                        self.parse_state(line)
-                    except StateBusy as exc:
-                        busy = exc   # read on to @@END so the stream stays in step
+                    state_line = line   # finish reading before applying this state
                 elif line.startswith("C "):
                     self.cpu(line[2:])
                 elif line.startswith("H "):
@@ -995,8 +1141,11 @@ class Controller:
                     self.log("warn", f"screen: {line[:200]}")
         if rtt is not None:
             self.bus.publish("link", {"rtt": round(rtt, 1)})
-        if busy is not None:
-            raise busy
+        if gesture != self.gesture_no or self.in_gesture.is_set():
+            return  # perform() requests another check after the reply
+        if state_line is None:
+            raise StateBusy("missing screen state")
+        self.parse_state(state_line)
         if self.state and not self.state.get("screen_on"):
             self.bus.publish("screen", {"on": False})
             self.report_lag("(screen off) checked")
@@ -1024,7 +1173,7 @@ class Controller:
                            "md5": got[:8], "at": time.time()}
         self.bus.publish("frame", self.frame_meta)
         if verified and not self.moving:
-            self.report_lag(f"shown (fetch {self.frame_meta['fetch_ms']} ms, {nbytes // 1024} KB)")
+            self.report_lag(f"verified (fetch {self.frame_meta['fetch_ms']} ms, {nbytes // 1024} KB)")
             self.page_settled()
         if not verified:
             # The screen changed while it was read: look again shortly.
@@ -1043,11 +1192,119 @@ class Controller:
         self.cpu_prev = now
 
     # ---------------- input
+    def set_input(self, enabled):
+        with self.input_gate:
+            if enabled == self.input_on:
+                return
+            if enabled and self.map_running:
+                raise PermissionError("Wait for Remap to finish before enabling PC input.")
+            self.input_on = enabled
+            self.input_epoch += 1
+            self.command_preview = None
+            self.preview_art.clear()
+            if not enabled:
+                self.rf = self.keep_awake = False
+                self.settled_evt.set()
+
+    def accepts_input(self, action):
+        return self.input_on and not self.map_running and action.get("_epoch", self.input_epoch) == self.input_epoch
+
+    def browse(self, src, action):
+        """The saved LCD has no input channel, including when a request arrives late."""
+        if self.input_on or not self.map:
+            raise PermissionError("Saved pages require PC input off.")
+        # A clean install can render a local backup before learning any pages.
+        if self.profile and not self.profile.stamp and not src and not action:
+            with self.remap_gate:
+                if not self.profile.stamp and (not self.profile.root.exists() or self.map.counts()["pages"]):
+                    root = self.settings.get("backup_root") or backups.DEFAULT_ROOT
+                    if self.profile.upgrade_grid(root, self.theme):
+                        self.publish_map()
+        if self.profile and self.profile.stamp:
+            if not isinstance(action, dict):
+                raise ValueError("Expected a local gesture")
+            with self.profile.lock:
+                with self.input_gate:
+                    if self.input_on:
+                        raise PermissionError("Switch PC input off to browse.")
+                return self.profile.render(action)
+        if not isinstance(action, dict):
+            raise ValueError("Expected a saved move")
+        if action:
+            if action.get("kind") not in ("path", "go", "key", "tap"):
+                return None
+            canonical(action, True)  # validate only, including stored keys with no RF dispatch
+        theme = self.theme or "theme"
+        if not src and not action:
+            key = self.pkey(self.state)
+            if key:
+                hit = self.map.browse(theme, key, {})
+                if hit:
+                    return hit
+        prefix = theme + "|"
+        if src and src.startswith(prefix):
+            local = self.browse_commands(prefix, src[len(prefix):], action)
+            if local:
+                return local
+        return self.map.browse(theme, src, action)
+
+    def browse_commands(self, prefix, page, action):
+        """Local 950 grid and command pages. The only output is a label and display data."""
+        grid = re.fullmatch(r"activities/grid(\d+)/list0", page)
+        cmd = re.fullmatch(r"preview/act(\d+)/list(\d+)", page)
+        kind = action.get("kind")
+        if grid and kind == "tap":
+            slot = screen_map.ScreenMap._tile(int(action["x"]), int(action["y"]))
+            if slot is None:
+                return None
+            index, offset = int(grid[1]) * screen_map.GRID_SIZE + slot, 0
+        elif cmd:
+            index, offset = map(int, cmd.groups())
+            home = prefix + f"activities/grid{index // screen_map.GRID_SIZE}/list0"
+            if (kind == "tap" and action["y"] >= 306) or (kind == "key" and action["code"] in (364, 174, 158)):
+                return self.map.browse(self.theme or "theme", home, {})
+            if kind == "path":
+                points = action["points"]
+                dx, dy = (int(points[-1][i]) - int(points[0][i]) for i in (0, 1))
+                if dx > 36 and dx > abs(dy):
+                    return self.map.browse(self.theme or "theme", home, {})
+                if abs(dy) >= 8 and abs(dy) > abs(dx):
+                    offset -= dy
+            elif kind == "key" and action["code"] in (103, 108):
+                offset += 53 if action["code"] == 108 else -53
+            elif action and kind != "tap":
+                return None
+        else:
+            return None
+        if self.command_preview is None:
+            self.command_preview = local_commands(self.settings.get("backup_root") or backups.DEFAULT_ROOT)
+        if not 0 <= index < len(self.command_preview):
+            return None
+        name, labels = self.command_preview[index]
+        theme = prefix[:-1]
+        if theme not in self.preview_art:
+            self.preview_art[theme] = command_art(self.settings.get("backup_root") or backups.DEFAULT_ROOT, theme)
+        art = self.preview_art[theme].copy()
+        if art:
+            # Reuse saved header, handle and button icons without requesting a live frame.
+            ref = self.map.browse(theme, prefix + f"activity_commands/act{index}/list0", {})
+            if ref and len(ref[2]) == 240 * 320 * 2:
+                art["frame"] = base64.b64encode(ref[2]).decode("ascii")
+        # 950 command rows have a 6 px gutter and a 268 px viewport.
+        limit = max(0, len(labels) * 53 - 6 - 268)
+        offset = min(limit, max(0, ((offset + 26) // 53) * 53))
+        return (prefix + f"preview/act{index}/list{offset}", name,
+                {"name": name, "labels": labels, "offset": offset, "limit": limit, "art": art,
+                 "icons": command_icons(labels)})
+
     def submit(self, action):
-        if not self.input_on:
-            raise PermissionError("PC control is off: the window only mirrors the remote")
+        if isinstance(action, dict) and action.get("kind") == "map":
+            raise PermissionError("Mapping never enters the live action queue.")
+        epoch = self.input_epoch
+        if not self.input_on or self.map_running:
+            raise PermissionError("PC input is off. Saved pages are local.")
         try:
-            self.actions.put_nowait(action)
+            self.actions.put_nowait(dict(action, _epoch=epoch))
         except queue.Full:
             raise PermissionError("too many actions queued; wait for the remote to catch up")
 
@@ -1057,8 +1314,7 @@ class Controller:
             if action is None:
                 return
             try:
-                if action.get("kind") == "map":
-                    self.map_ui(action.get("keys"))
+                if not self.accepts_input(action):
                     continue
                 self.perform(action)
             except ChannelError as exc:
@@ -1070,10 +1326,15 @@ class Controller:
                 except Exception:
                     pass
 
-    def ui_call(self, line, timeout):
-        t0 = time.monotonic()
+    def ui_call(self, line, timeout, action):
         with self.inp.lock:
-            self.inp.send(line)
+            # The switch and the final write share a gate. Never hold it waiting for the reply.
+            with self.input_gate:
+                if not self.accepts_input(action):
+                    self.learn_from = None
+                    raise PermissionError("Input changed before the gesture was sent.")
+                t0 = time.monotonic()
+                self.inp.send(line)
             lines, rc_line = self.inp.lines_until("@@RC", t0 + timeout)
         return lines, int(rc_line.split()[1]), 1000 * (time.monotonic() - t0)
 
@@ -1094,6 +1355,8 @@ class Controller:
         return None   # treated as "busy": the caller wakes instead of touching
 
     def perform(self, action):
+        if "_epoch" not in action:
+            action = dict(action, _epoch=self.input_epoch)
         self.in_gesture.set()
         sent = time.monotonic()
         self.ran_on_remote = False
@@ -1146,6 +1409,13 @@ class Controller:
         changed = [k for k in ("ui_md5", "conf_md5") if old.get(k) and old.get(k) != info.get(k)]
         if changed:
             self.log("info", "remote " + " and ".join({"ui_md5": "remote_ui", "conf_md5": "settings file"}[k] for k in changed) + " changed")
+        if self.profile and self.profile.stamp:
+            m = self.profile.stamp
+            # Backup-derived profiles have no firmware fingerprint.
+            firmware = m.get("files", {}).get("remote_ui")
+            if (m.get("theme") != theme or (firmware and firmware != info.get("ui_md5")) or
+                    (m.get("settings") and info.get("conf_md5") and m["settings"] != info["conf_md5"])):
+                self.profile.invalidate("Display settings, theme or firmware changed. Remap the 950.")
         if self.on_remote_change:
             self.on_remote_change(info, bool(changed))
         self.publish_map()
@@ -1206,6 +1476,7 @@ class Controller:
         ui, hub = self.remote_info.get("ui_md5"), self.hub_digest
         prefix = f"{self.theme or 'theme'}|"
         mine, stale_ui, stale_hub, olds = [], 0, 0, set()
+        jumps = self.map.jump_pages() if self.map else set()
         for p in pages:
             if not p["key"].startswith(prefix):
                 continue
@@ -1220,7 +1491,7 @@ class Controller:
             if m and int(m.group(1)) < len(self.device_names):
                 label = f"Devices › {self.device_names[int(m.group(1))]}"
             mine.append({"key": p["key"], "label": label, "seen": p["seen"], "stale": why,
-                         "route": bool(self.map.route_to(p["key"]))})
+                         "route": p["key"] in jumps})
         reasons = []
         if stale_ui:
             reasons.append(f"A different remote_ui is installed ({', '.join(sorted(olds))} → {ui[:8]}): "
@@ -1234,9 +1505,18 @@ class Controller:
             reasons.append(f"The remote's theme is now {self.theme}, and no pages are mapped for it yet "
                            f"({len(pages)} for other themes).")
         counts = self.map.counts() if self.map else {"pages": 0, "moves": 0}
-        return dict(counts, theme=self.theme, theme_pages=len(mine), stale=stale_ui + stale_hub, pages_list=mine,
+        local = self.profile
+        if local and local.stamp:
+            reasons = [local.stale] if local.stale else []
+            stale_ui = stale_hub = 0
+            mine = []
+            counts = {"pages": 0,"moves":0}
+        elif local and (local.stale or self.map_note):
+            reasons = [local.stale or self.map_note]
+        return dict(counts, offline=local.summary() if local else None, theme=self.theme,
+                    theme_pages=len(mine), stale=stale_ui + stale_hub, pages_list=mine,
                     reasons=reasons, later=self.remap_later == reasons and bool(reasons),
-                    running=self.map_running, destinations=len(MAP_STEPS))
+                    running=self.map_running, destinations=3)
 
     def publish_map(self):
         if self.map:
@@ -1247,85 +1527,91 @@ class Controller:
     def set_hub_digest(self, digest):
         if digest and digest != self.hub_digest:
             self.hub_digest = digest
+            if self.profile and self.profile.stamp and self.profile.stamp.get("hub") and digest != self.profile.stamp["hub"]:
+                self.profile.invalidate("Hub changes detected. Remap after the 950 has synced.")
             self.publish_map()
 
-    # ---------------- Map the UI: visit every screen with jumps and home swipes; never taps
-    def map_ui(self, keys=None):
-        """Visit screens so the map has each page. Only Go-to jumps and sideways swipes on the home pages."""
-        self.map_running = True
-        self.map_stop.clear()
-        self.map_skipped = 0
-        if not keys:
-            self.needs_activity, self.activity_ready = set(), False
-        steps = []      # (kind, arg, device index)
-        if keys:
-            for key in keys:
-                route = self.map.route_to(key)
-                if route:
-                    steps.append(("go", route[0], int(route[1]) if len(route) > 1 and route[1].isdigit() else 0))
-        else:
-            never = self.unsupported.get((self.remote_info or {}).get("ui_md5", ""), set())
-            steps = ([("go", d, 0) for d in MAP_STEPS if d not in never] + [("devices", None, 0), ("swipe", "right", 0)] + [("go", "activities", 0)] +
-                     [("swipe", "left", 0)] * 4 + [("swipe", "right", 0)] * 4)
-        n, t0, done = len(steps), time.monotonic(), 0
-        self.log("info", f"mapping {n} page{'s' if n != 1 else ''}" if keys else
-                 f"mapping the UI: {n - 1} steps plus one per device (jumps and home swipes only; no taps)")
-        try:
-            if self.state and not self.state.get("screen_on"):
-                self.perform({"kind": "wake", "quiet": True})
-                self.settled_evt.wait(3)
-            def step(action, label):
-                nonlocal done
-                eta = round((time.monotonic() - t0) / done * (n - done)) if done and n > done else None
-                self.bus.publish("map_progress", {"running": True, "i": done + 1, "n": n, "label": label, "eta_s": eta})
-                self.settled_evt.clear()
-                self.map_last_ok = False
-                self.perform(action)
-                self.settled_evt.wait(6)
-                done += 1
-                return self.map_last_ok
+    def readonly_source(self):
+        if not self.connected or self.profile is None:
+            raise PermissionError("Connect the 950 by USB to check for changes. Saved pages remain local.")
+        argv = self.argv_factory()[:-1]
+        return lambda cmd, cap: offline_map.read_ssh(argv, cmd, cap, self.map_stop)
 
-            for kind, arg, index in steps:
-                if self.map_stop.is_set() or not self.connected:
-                    break
-                if kind == "devices":
-                    # Each device's page, by number. The remote's own device list says how many; without
-                    # it, until the remote refuses one. Opening a device's page only shows its commands;
-                    # nothing is sent to the device.
-                    try:
-                        names = self.read_devices()
-                    except (ChannelError, OSError):
-                        names = []
-                    n -= 1
-                    for d in range(len(names) if names else MAX_DEVICES):
-                        if self.map_stop.is_set() or not self.connected:
-                            break
-                        n += 1
-                        ok = step({"kind": "go", "dest": "device", "index": d, "quiet_map": True},
-                                  names[d] if d < len(names) else f"device {d + 1}")
-                        if not ok:
-                            self.map_skipped -= 1      # the end of the list, not a skipped page
-                            n -= 1
-                            done -= 1
-                            break
-                        if (self.state or {}).get("selected_device", d) != d:
-                            break                      # the remote went back to an earlier device: that was the last
-                    continue
-                if kind == "go":
-                    step({"kind": "go", "dest": arg, "index": index, "quiet_map": True}, arg.replace("-", " ") +
-                         (f" {index + 1}" if arg == "device" else ""))
-                else:
-                    step({"kind": "path", "fling": True, "quiet_map": True,
-                          "points": [[200, 200], [150, 200, 40], [90, 200, 40], [50, 200, 30]] if arg == "left" else
-                                    [[40, 200], [90, 200, 40], [150, 200, 40], [190, 200, 30]]}, f"swipe {arg}")
+    def probe_profile(self):
+        if not self.remap_gate.acquire(False):
+            return
+        try:
+            self.map_stop.clear()
+            before = self.profile.stamp
+            files = offline_map.index(self.readonly_source()(offline_map.INDEX,4 << 20))
+            if before:
+                # Backups omit firmware and may contain only a subset of the artwork.
+                saved = before["files"]
+                changed = (any(files.get(name) != digest for name, digest in saved.items())
+                           if before.get("backup") else files != saved)
+                warning = "950 activities, commands, settings or artwork changed. Remap to refresh."
+                if changed:
+                    self.profile.invalidate(warning)
+                elif self.profile.stale == warning:
+                    self.profile.stale = ""
+        except Exception:
+            self.log("warn", "Could not check the 950. Showing the last saved version.")
+        finally:
+            self.remap_gate.release()
+            self.publish_map()
+
+    def remap(self):
+        """Fence live input before doing any read. Never use the live action queue for mapping."""
+        if not self.remap_gate.acquire(False):
+            raise PermissionError("A display check is already running. Try Remap in a moment.")
+        try:
+            with self.input_gate:
+                self.map_running = True
+                self.input_on = self.keep_awake = self.rf = False
+                self.input_epoch += 1
+                self.command_preview = None
+                self.preview_art.clear()
+                self.settled_evt.set()
+                self.map_stop.clear()
+            self.bus.publish("settings",dict(input_on=False,keep_awake=False,rf=False))
+            self.publish_map()
+            threading.Thread(target=self.map_ui, name="remap-local", daemon=True).start()
+        except Exception:
+            self.map_running=False
+            self.remap_gate.release()
+            raise
+
+    def map_ui(self):
+        def progress(label):
+            self.bus.publish("map_progress",dict(running=True,i=1,n=1,label=label,eta_s=None))
+
+        def publish(stamp,path,worker):
+            with self.input_gate:
+                if self.input_on or self.map_stop.is_set() or self.stop.is_set() or not self.connected:
+                    raise RuntimeError("Remap cancelled")
+                if (self.hub_digest,self.theme) != (hub,theme):
+                    raise RuntimeError("Sync changed during Remap. Retry when the 950 settles.")
+                self.profile.commit(stamp,path,worker)
+        error = ""
+        try:
+            hub,theme = self.hub_digest,self.theme
+            remote = self.readonly_source()
+            n = self.profile.rebuild(remote,self.map_stop,progress,hub,theme,publish)
+            self.map_note = "Offline preview ready" + (f" · {n} updated files" if n else " · already current")
+            self.log("info",self.map_note)
+            self.profile_watch = time.monotonic()+120
+        except Exception as exc:
+            error = offline_map.reason(exc)
+            self.map_note = error
+            self.log("warn",error)
         finally:
             self.map_running = False
-            stopped = self.map_stop.is_set()
-            self.bus.publish("map_progress", {"running": False, "i": done, "n": n, "stopped": stopped})
-            skipped = f"; {self.map_skipped} skipped (not available now, e.g. pages that need a running activity)" if self.map_skipped else ""
-            self.log("info", f"mapping {'stopped' if stopped else 'done'}: {done} of {n} steps in {time.monotonic() - t0:.0f} s{skipped}")
             self.remap_later = None
+            self.remap_gate.release()
+            self.bus.publish("map_progress",dict(running=False, i=1,n=1,stopped=bool(error),
+                                                  message=self.map_note, offline=True))
             self.publish_map()
+
     def start_prediction(self, action):
         """Show what this action led to last time, or that the window is waiting, before it runs."""
         self.learn_from = None
@@ -1350,7 +1636,7 @@ class Controller:
         self.pred_id += 1
         if hit:
             key, label, page = hit
-            row = next((p for p in self.map.pages() if p["key"] == key), {})
+            row = self.map.page_versions(key)
             if (row.get("ui") and self.remote_info.get("ui_md5") and row["ui"] != self.remote_info["ui_md5"]) or \
                (row.get("hub") and self.hub_digest and row["hub"] != self.hub_digest and screen_map.view_of(key) in screen_map.HUB_VIEWS):
                 label += " (may be out of date)"
@@ -1385,10 +1671,17 @@ class Controller:
         st = self.state
         key = self.pkey(st)
         label = screen_map.page_label(st) if st else None
+        # End the visual preview at verification. Compression and SQL can follow.
+        if self.pred:
+            self.end_prediction(label)
+        elif self.awaiting_settle:
+            self.bus.publish("predict_end", {"id": 0, "ms": None, "label": label, "cancelled": False, "matched": None})
+        self.awaiting_settle = False
         if self.map and key and self.frame and self.learned != (key, self.frame_hash):
             self.map.learn_page(key, label, self.frame, self.remote_info.get("ui_md5"), self.hub_digest)
             self.learned = (key, self.frame_hash)
-            self.publish_map()
+            if not self.map_running:
+                self.publish_map()
         if (self.needs_activity and not self.activity_ready and key and not self.map_running
                 and screen_map.view_of(key) in self.needs_activity):
             self.activity_ready = True     # an activity is on: the skipped pages exist now
@@ -1396,25 +1689,21 @@ class Controller:
         if self.map and self.learn_from and key:
             self.map.learn_move(*self.learn_from, key)
         self.learn_from = None
-        if self.pred:
-            self.end_prediction(label)
-        elif self.awaiting_settle:
-            # No guess of the bridge's own, but the window may be showing a drag preview.
-            self.bus.publish("predict_end", {"id": 0, "ms": None, "label": label, "cancelled": False, "matched": None})
-        self.awaiting_settle = False
         self.settled_evt.set()
 
     def report_lag(self, how):
-        """Log once per gesture: when the remote answered, and when the window showed the result."""
+        """Log once per gesture: input processing through reply, then reply through bridge verification."""
         probe, self.lag_probe = self.lag_probe, None
         if not probe:
             return
         no, sent, done = probe
         now = time.monotonic()
-        self.log("info", f"timing #{no}: remote answered {round(1000 * (done - sent))} ms after sending; "
-                         f"picture {how} {round(1000 * (now - done))} ms after that")
+        self.log("info", f"timing #{no} · input start to reply {round(1000 * (done - sent))} ms · "
+                         f"reply to bridge picture {round(1000 * (now - done))} ms · {how}")
 
     def _perform(self, action):
+        if not self.accepts_input(action):
+            return
         if not self.connected or self.status != "online":
             self.receipt(action, "refused", "not connected", None, None)
             return
@@ -1428,18 +1717,24 @@ class Controller:
         # off, wake it instead of touching blind.
         if action["kind"] in ("tap", "path"):
             st = self.state if time.monotonic() - self.state_at < 1.0 else self.fresh_state()
+            if not self.accepts_input(action):
+                return
+            if action.get("quiet_map") and (not st or not st.get("screen_on") or st.get("busy")):
+                self.map_stop.set()
+                self.settled_evt.set()
+                return
             if not st or not st.get("screen_on") or st.get("busy"):
                 why = "the remote's screen was off" if st and not st.get("screen_on") else "the remote was busy"
-                lines, rc, ms = self.ui_call("pcc_run 'sleep 0'", 20)
+                lines, rc, ms = self.ui_call("pcc_run 'sleep 0'", 20, action)
                 self.receipt(action, "woke", f"{why}: woke it instead of touching. Click again.", self.first_json(lines), ms)
                 self.poke.set()
                 return
         self.start_prediction(action)
         timeout = 25 + MAX_MS / 1000
         if action["kind"] == "wake":
-            lines, rc, ms = self.ui_call("pcc_run 'sleep 0'", timeout)
+            lines, rc, ms = self.ui_call("pcc_run 'sleep 0'", timeout, action)
         else:
-            lines, rc, ms = self.ui_call(f"pcc_do {'--rf ' if rf else ''}{cmd}", timeout)
+            lines, rc, ms = self.ui_call(f"pcc_do {'--rf ' if rf else ''}{cmd}", timeout, action)
         self.last_action_at = time.monotonic()
         self.own_usb_at = self.last_action_at
         self.ran_on_remote = True
@@ -1511,12 +1806,12 @@ class Controller:
 
     def keep_awake_loop(self):
         while not self.stop.wait(5):
-            if (self.keep_awake and self.connected and self.status == "online" and self.actions.empty() and
+            if (self.input_on and self.keep_awake and self.connected and self.status == "online" and self.actions.empty() and
                     time.monotonic() - self.last_action_at > 10):
                 self.last_action_at = time.monotonic()
                 try:
-                    self.actions.put_nowait({"kind": "wake", "quiet": True})
-                except queue.Full:
+                    self.submit({"kind": "wake", "quiet": True})
+                except PermissionError:
                     pass
 
 
@@ -1660,6 +1955,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         ctl = self.ctl
         try:
+            if path == "/api/hub/services" and self.backups:
+                if not isinstance(body, dict):
+                    raise ValueError("expected a Hub service request")
+                try:
+                    return self._send(200, self.backups.hub_services(body))
+                except backups.HubError as exc:
+                    return self._send(502, {"error": str(exc)})
             if path.startswith("/api/backups/") and self.backups:
                 b, op = self.backups, path.rsplit("/", 1)[1]
                 source = body.get("source")
@@ -1697,31 +1999,57 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     raise ValueError("keys is a list of page names")
                 if ctl.map_running:
                     raise PermissionError("already mapping")
-                ctl.actions.put_nowait({"kind": "map", "keys": keys})
+                ctl.remap()
                 return self._send(202, {"queued": True})
             if path == "/api/map/stop":
-                ctl.map_stop.set()
+                with ctl.input_gate:
+                    ctl.map_stop.set()
                 return self._send(200, {"ok": True})
             if path == "/api/map/later":
                 ctl.remap_later = ctl.map_status()["reasons"]
                 ctl.publish_map()
                 return self._send(200, {"ok": True})
             if path == "/api/map/forget":
+                if ctl.map_running:
+                    raise PermissionError("Wait for Remap to finish.")
+                if ctl.profile:
+                    with ctl.remap_gate:
+                        ctl.profile.forget()
                 ctl.map.forget()
                 ctl.publish_map()
                 return self._send(200, {"ok": True})
+            if path == "/api/map/browse":
+                if not isinstance(body, dict) or not isinstance(body.get("src", ""), str):
+                    raise ValueError("Expected a saved page key")
+                try:
+                    hit = ctl.browse(body.get("src"), body.get("action") or {})
+                except (RuntimeError, OSError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+                    return self._send(409, {"error":offline_map.reason(exc)})
+                if not hit:
+                    return self._send(404, {"error": "No saved page for this move."})
+                key, label, frame = hit
+                if isinstance(frame, dict):
+                    return self._send(200, frame, extra={"X-Page": urllib.parse.quote(key),
+                                                         "X-Label": urllib.parse.quote(label)})
+                return self._send(200, frame, "application/octet-stream",
+                                  {"X-Page": urllib.parse.quote(key), "X-Label": urllib.parse.quote(label),
+                                   "X-Idle": "1" if ctl.profile and ctl.profile.ticking else "0"})
             if path == "/api/act":
+                if isinstance(body,dict) and body.get("kind")=="map":
+                    raise PermissionError("Use Remap to update the local display.")
                 ctl.submit(body)
                 return self._send(202, {"queued": True})
             if path == "/api/settings":
                 for k, v in body.items():
+                    if k in ("rf","keep_awake") and v and not ctl.input_on:
+                        raise PermissionError("PC input is off.")
                     if k == "rf":
                         ctl.rf = bool(v)
-                        ctl.log("warn" if ctl.rf else "info", f"RF keys {'ON: keys that go to the Hub will be sent' if ctl.rf else 'off'}")
+                        ctl.log("warn" if ctl.rf else "info", f"Hub keys {'ON: keys that go to the Hub will be sent' if ctl.rf else 'off'}")
                     elif k == "keep_awake":
                         ctl.keep_awake = bool(v)
                     elif k == "input_on":
-                        ctl.input_on = bool(v)
+                        ctl.set_input(bool(v))
                     elif k == "visible":
                         ctl.visible = bool(v)
                         if ctl.visible:
@@ -1805,18 +2133,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 level = body.get("level") if body.get("level") in ("info", "warn", "error") else "info"
                 ctl.log(level, str(body.get("text") or "")[:300])
                 return self._send(200, {"ok": True})
-            if path == "/api/shortcut":
-                lnk = shortcut_path()
-                if body.get("op") == "make":
-                    make_shortcut()
-                    ctl.log("info", f"made {lnk}")
-                elif body.get("op") == "remove":
-                    lnk.unlink(missing_ok=True)
-                    for n in OLD_SHORTCUT_NAMES:
-                        (lnk.parent / n).unlink(missing_ok=True)
-                    ctl.log("info", f"removed {lnk}")
-                old = any((lnk.parent / n).is_file() for n in OLD_SHORTCUT_NAMES)
-                return self._send(200, {"exists": lnk.is_file() or old, "path": str(lnk)})
             if path == "/api/setup":
                 op = body.get("op")
                 st = ctl.settings
@@ -2113,6 +2429,9 @@ def main(argv=None):
     bus = Bus()
     screens = screen_map.ScreenMap(HERE / ("screen-map-sim.sqlite" if args.sim else "screen-map.sqlite"))
     ctl = Controller(argv_factory, bus, screens)
+    if not args.sim:
+        ctl.profile = offline_map.SavedProfile(HERE / ".local-950")
+        ctl.set_input(False)
     if args.sim:
         ctl.pc_ip = None
     token_path = HERE / ("hub-token-sim.bin" if args.sim else "hub-token.bin")
@@ -2158,6 +2477,9 @@ def main(argv=None):
     except KeyboardInterrupt:
         pass
     ctl.stop.set()
+    ctl.map_stop.set()
+    if ctl.profile:
+        ctl.profile.close()
     Handler.backups.stop.set()
     Handler.backups.poke.set()
     if Handler.gh:

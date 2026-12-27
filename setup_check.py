@@ -33,9 +33,9 @@ INSTALL_GUIDE = "https://github.com/Harmony-NG/harmony-ng#readme"   # where Harm
 STEPS = ("key", "remote", "helper", "hub", "hub_backups", "backups_folder", "github", "done")
 CAN_WAIT = {"key", "remote", "helper", "hub", "hub_backups", "github"}   # steps with a Later button
 WHERE = {   # where each setting lives once setup is closed
-    "key": "Control panel › Setup",
+    "key": "the Setup tab",
     "remote": "ng-pc connects whenever you plug the remote in",
-    "helper": "Control panel › Setup",
+    "helper": "the Setup tab",
     "hub": "Backups tab › Hub › Address",
     "hub_backups": "Backups tab › Hub › Access token",
     "backups_folder": "Backups tab › Folder",

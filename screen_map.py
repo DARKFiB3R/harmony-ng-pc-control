@@ -37,11 +37,22 @@ def view_of(key):
     return key.split("|", 1)[-1].split("/", 1)[0]
 
 
+# On the 950 grid the selection identifies a page after the swipe
+# animation returns home_offset to zero. The other list's offset can linger.
+GRID_SIZE = 6
+
+
+def activity_grid(st):
+    return max(0, int(st.get("selected_activity", 0))) // GRID_SIZE
+
+
 def page_key(st):
     """A page's name from the remote's state reply, or None when it isn't a settled page."""
     if not st or not st.get("screen_on") or st.get("busy") or not st.get("settled"):
         return None
     view = st.get("view") or "unknown"
+    if view == "activities" and not st.get("menu"):
+        return f"activities/grid{activity_grid(st)}/list0"
     parts = [view]
     if view == "settings":
         parts.append(st.get("settings_page") or "-")
@@ -144,6 +155,129 @@ class ScreenMap:
                             "ui=excluded.ui, hub=excluded.hub",
                             (key, label, blob, time.time(), ui, hub))
             self.db.commit()
+
+    def page_versions(self, key):
+        with self.lock:
+            row = self.db.execute("SELECT ui, hub FROM pages WHERE key=?", (key,)).fetchone()
+        return dict(zip(("ui", "hub"), row)) if row else {}
+
+    def jump_pages(self):
+        """One lookup for the map table, including lists with many stored positions."""
+        with self.lock:
+            return {r[0] for r in self.db.execute("SELECT DISTINCT dst FROM moves WHERE sig LIKE 'go:%'")}
+
+    def browse(self, theme, src, action):
+        """Read only stored pictures. Never guess a tap from a different device."""
+        prefix = theme + "|"
+        if src and not src.startswith(prefix):
+            return None
+        with self.lock:
+            if not src:
+                row = self.db.execute("SELECT key FROM pages WHERE substr(key,1,?)=? ORDER BY seen DESC LIMIT 1",
+                                      (len(prefix), prefix)).fetchone()
+                src = row[0] if row else None
+            if not src:
+                return None
+            key = src
+            kind = action.get("kind")
+            grid = re.fullmatch(r"activities/grid(\d+)/list0", src[len(prefix):])
+            if kind == "path":
+                points = action["points"]
+                dx, dy = (int(points[-1][i]) - int(points[0][i]) for i in (0, 1))
+                if abs(dy) > abs(dx) and abs(dy) >= 8:
+                    if grid:
+                        page = int(grid[1]) + (1 if dy < 0 else -1)
+                        if page < 0:
+                            return None
+                        key = prefix + f"activities/grid{page}/list0"
+                    elif src.startswith(prefix + "activities/list") and self._grid_home(prefix):
+                        return None  # legacy focus variants have no reliable page number
+                    else:
+                        key = self._neighbor(src, dy < 0)
+            if action and key == src:
+                sig = action_sig(action)
+                if not sig:
+                    return None
+                key = self._local_move(prefix, src, sig, action)
+            if not key or not key.startswith(prefix):
+                return None
+            row = self.db.execute("SELECT label, frame FROM pages WHERE key=?", (key,)).fetchone()
+        return (key, row[0], zlib.decompress(row[1])) if row else None
+
+    def _grid_home(self, prefix):
+        """Recognise the two-column 950 layout using previously observed tile hits."""
+        stem = prefix + "activities/list"
+        rows = self.db.execute("SELECT sig, dst FROM moves WHERE substr(src,1,?)=? AND sig LIKE 'tap:%'",
+                               (len(stem), stem))
+        for sig, dst in rows:
+            match = re.fullmatch(r"tap:(\d+):(\d+)", sig)
+            if not match:
+                continue
+            x, y = ((int(v) * TAP_CELL + TAP_CELL // 2) for v in match.groups())
+            slot = self._tile(x, y)
+            if slot is not None and slot % 2 and dst.startswith(prefix + f"activity_commands/act{slot}/"):
+                return True
+        return False
+
+    @staticmethod
+    def _tile(x, y):
+        # The 950 grid has two 112 x 86 tiles per row with four-pixel gutters.
+        col, dx = divmod(x - 6, 116)
+        row, dy = divmod(y - 38, 90)
+        if 0 <= col < 2 and 0 <= row < 3 and dx < 112 and dy < 86:
+            return row * 2 + col
+        return None
+
+    def _local_move(self, prefix, src, sig, action):
+        """Resolve a stored destination without creating a live gesture or changing the map."""
+        home = prefix + "activities/list"
+        grid = re.fullmatch(r"activities/grid(\d+)/list0", src[len(prefix):])
+        if grid and sig.startswith("tap:"):
+            slot = self._tile(int(action["x"]), int(action["y"]))
+            if slot is None:
+                return None
+            index = int(grid[1]) * GRID_SIZE + slot
+            return prefix + f"activity_commands/act{index}/list0"
+        if sig in ("go:activities:0", "key:364") or (
+                src.startswith(prefix + "activity_commands/") and sig == "swipe:right"):
+            match = re.search(r"/act(\d+)/", src) if sig == "swipe:right" else None
+            page = int(match[1]) // GRID_SIZE if match else 0
+            target = prefix + f"activities/grid{page}/list0"
+            if self.db.execute("SELECT 1 FROM pages WHERE key=?", (target,)).fetchone():
+                return target
+        if src.startswith(home) and sig.startswith("tap:") and self._grid_home(prefix):
+            slot = self._tile(int(action["x"]), int(action["y"]))
+            if slot is None:
+                return None
+            # Use the full button rectangle. Missing pictures must never fall
+            # through to the last activity selected on a different page.
+            return prefix + f"activity_commands/act{slot}/list0"
+        row = self.db.execute("SELECT dst FROM moves WHERE src=? AND sig=?", (src, sig)).fetchone()
+        if row:
+            return row[0]
+        if sig == "key:364" or (src.startswith(prefix + "activity_commands/") and sig == "swipe:right"):
+            return home + "0"
+        if sig == "key:102":
+            return prefix + "devices/list0"
+        if sig.startswith("go:"):
+            row = self.db.execute("SELECT dst FROM moves WHERE sig=? AND substr(src,1,?)=? "
+                                  "ORDER BY seen DESC LIMIT 1", (sig, len(prefix), prefix)).fetchone()
+        return row[0] if row else None
+
+    def _neighbor(self, src, down):
+        """Only move within the same list, device, activity, menu and theme."""
+        stem, sep, offset = src.rpartition("/list")
+        if not sep or not offset.isdigit():
+            return None
+        prefix = stem + sep
+        rows = self.db.execute("SELECT key FROM pages WHERE substr(key,1,?)=?", (len(prefix), prefix))
+        offsets = [int(suffix) for (key,) in rows if (suffix := key[len(prefix):]).isdigit()]
+        current = int(offset)
+        if down:
+            target = min((v for v in offsets if v > current), default=None)
+        else:
+            target = max((v for v in offsets if v < current), default=None)
+        return prefix + str(target) if target is not None else None
 
     def pages(self):
         """Every stored page without its picture: key, label, seen, ui, hub."""

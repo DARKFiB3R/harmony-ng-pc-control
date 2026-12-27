@@ -27,16 +27,16 @@ On first launch, ng-pc's **setup** walks you through the rest, one step at a tim
 6. **Backups folder:** a sensible default, or one you choose.
 7. **GitHub:** sign in on the GitHub page inside ng-pc, or choose Later.
 
-If you leave steps for later, a *Setup: N steps left · Resume* line stays at the top of the window, and **Control panel › Setup** reopens the setup any time. No API keys are needed anywhere: ng-pc finds the Hub, the remote's key and your GitHub account by itself.
+Open **Setup** next to **Backups** to review the guide or resume an unfinished step. No API keys are needed anywhere: ng-pc finds the Hub, the remote's key and your GitHub account by itself.
 
 To try ng-pc without a remote, start it with a simulated 950: `py -3.13 pc_control.py --sim` in ng-pc's folder.
 
 ## Using it
 
 - **On the screen:** click = tap, hold = long press, drag or flick = swipe, wheel = scroll. The remote acts when you let go; your drag keeps its timing, so a flick flies as far as it would under your finger.
-- **On the remote's keys:** click them. Every key keeps its normal look; a key that needs pointing out has a glowing label or icon. Activities and Devices (green glow) act on the remote. The rocker and home keys (amber glow) act on the remote in Settings and Pairing. Every other key goes to the Hub over RF, so it's refused (with a line in Gestures) until you turn **RF keys** on; hover a key to see which kind it is. RF keys are off every time the app starts.
-- **Keyboard** (while the Remote tab is showing): A = Activities, D = Devices, W = wake. With RF keys on: arrows = D-pad, Enter = OK, Esc = Exit, M = Menu.
-- **Go to** opens one of 21 screens directly, without tapping through.
+- **On the remote's keys:** click them. Every key keeps its normal look; a key that needs pointing out has a glowing label or icon. Activities and Devices (green glow) act on the remote. The rocker and home keys (amber glow) act on the remote in Settings and Pairing. Every other key goes to the Hub over RF, so it's refused (with a line in Gestures) until you turn **Hub keys** on; hover a key to see which kind it is. Hub keys are off every time the app starts.
+- **Keyboard** (while the Remote tab is showing): A = Activities, D = Devices, W = wake. With Hub keys on: arrows = D-pad, Enter = OK, Esc = Exit, M = Menu.
+- **Open screen** opens one of 21 screens directly, without tapping through.
 - If the remote's screen has gone dark, a click on it only wakes the remote. Click again to act. That way you never touch a screen you can't see.
 
 ## What the console shows
@@ -50,14 +50,24 @@ To try ng-pc without a remote, start it with a simulated 950: `py -3.13 pc_contr
 - **Gestures:** newest first, the last 200, scrollable: the receipt `remote_ui` returned for each action: status, frames, the view afterwards and mismatches.
 - **Log:** this app's log. *Show remote_ui log* adds the last 40 lines of the remote's own log.
 
-**Settings** (saved in `settings.json`, except RF keys):
-- **While moving:** how often frames come while the screen animates: *Settled only*, *2 fps* or *5 fps*. The settled frame is always fetched.
-- **Outside changes:** how often the app looks for changes nobody at the PC made, such as the clock, a Hub sync or a real finger: every *2 s*, *10 s* or *Off*. A look costs the remote one hash of the screen (about 10–20 ms of its CPU); a frame is sent only if the screen changed.
-- **Predicted screen:** *Off*, *Console line* (the default) or *Line + glow*, which also puts an amber (predicted) or grey (waiting) edge round the screen. See [The screen map](#the-screen-map).
-- **Touch trail:** *On* or *Off*: the red line that follows the mouse while you press or drag on the screen.
-- **Body** and **Buttons** change the remote's look.
+On the **Remote** tab, expand **Screen settings** and **Appearance** separately. ng·pc remembers which ones you leave open. Hover over a control or focus it with Tab for help.
 
-**Tools:** *Save screenshot* writes the current frame to `shots/` as a PNG, *Copy screenshot* puts it on the clipboard, and *Refresh screen* fetches a fresh frame.
+**Screen settings and Appearance** (saved in `settings.json`):
+- **During motion:** how often frames come while the screen animates: *Final frame*, *2 fps* or *5 fps*. The settled frame is always fetched.
+- **Check remote:** how often the app looks for changes nobody at the PC made, such as the clock, a Hub sync or a real finger: every *2 s*, *10 s* or *Off*. A look costs the remote one hash of the screen (about 10–20 ms of its CPU); a frame is sent only if the screen changed.
+- **Screen prediction:** *Off*, *Status only* (the default) or *Status + glow*, which also puts an amber (predicted) or grey (waiting) edge round the screen. See [The screen map](#the-screen-map).
+- **Pointer trail:** *On* or *Off*: the red line that follows the mouse while you press or drag on the screen.
+- **Case finish** and **Button style** change the remote's look.
+
+**Hub services** uses the address and admin token in *Backups*. Select *Check Hub* to read the switches. Choose a service and confirm the change for the displayed Hub. Use *Refresh* to check again.
+
+- **IR** controls infrared separately on compatible firmware. It covers the Hub, wired blasters and paired screen remotes. Set IR before switching off RF. The Hub needs RF to confirm the remote’s state. If any output fails to confirm, ng·pc shows *Unconfirmed*. Check again after restarting.
+- **RF** affects all paired remotes. *Hub keys* only controls which key presses ng·pc can pass on from the PC.
+- **Bluetooth** disconnects paired Bluetooth devices when turned off.
+
+**Quick controls** below the screen status let you save the mirrored image as a PNG (*Save screenshot*), copy it to the clipboard (*Copy screenshot*) or request a fresh frame (*Refresh screen*). The arrow beside Save selects the size and folder. The default folder is `shots/` next to the app. Use **?** for mouse and keyboard shortcuts.
+
+**Gestures** and **Log** scroll within their own panels. Drag a bottom grip to adjust a panel, use the arrow keys with the grip focused, or double-click to reset. Panel heights are remembered.
 
 ## The GitHub tab
 
@@ -94,31 +104,17 @@ The GitHub tab watches [Harmony-NG/harmony-ng](https://github.com/Harmony-NG/har
 
 ## The screen map
 
-The real picture reaches the window a little after the remote has finished (the 950 has to read, hash and compress its screen first). To hide that wait, the window shows what it expects straight away and swaps in the real picture when it arrives.
+**Remap** switches PC input, Hub keys and Keep awake off. Connect a trusted 950 via USB and click Remap. The app checks file hashes, reads changed configuration and artwork and opens **Navigate cached UI**. A manual backup is unnecessary. The renderer uses the 950 configuration after it has synced. Changes pending on the Hub become available once the 950 receives them.
 
-- **It learns as you use it.** Each time the remote settles on a page, the picture is filed under that page's name, which comes from the remote's own state reply (view, settings page, menu, selection, scroll). Each tap, key or *Go to* jump is remembered as "on this page, this led to that page". Nothing extra is fetched from the remote for this.
-- **Next time, the page appears at once,** with the status bar (signal, battery, clock) copied from the latest real picture. The console line says *predicted* until the real picture replaces it.
-- **A page it hasn't seen** keeps the old screen, dimmed, with a ring where you tapped, until the real one arrives and joins the map.
-- **Sideways swipes** (the home pages, settings pages) are learned like taps. While you drag sideways, the page the map expects slides in beside the current one; when you let go it shows in full until the real picture confirms it.
-- **Up and down drags** move the list with the mouse (below the title bar) and keep it there until the real picture confirms where it stopped. Lists stop in different places each time, so the map doesn't predict them.
-- **Keys that go to the Hub** (volume and the like) aren't predicted unless the map has seen them, so they don't dim the screen.
-- **Go-to jumps** land on the same page from anywhere, so once a jump has been seen it's predicted from every page.
-- **One set of pages per theme.** The remote's settings file says which theme it shows (the day or night theme when the theme schedule is on), and the map keeps the pages for each theme apart.
-- **When the UI changes,** the next real picture replaces the stored page and the latest move wins. The map is `screen-map.sqlite` next to the app (`screen-map-sim.sqlite` with `--sim`).
+**Navigate cached UI** uses a local 950 simulator. Windows requires WSL 2 with the Ubuntu distribution and x86-64 support. The simulator reads a private copy of the profile, handles taps, swipes and keys locally, and stubs hardware operations. The remote can be disconnected after Remap. A fresh install can also build the cache from a local 950 backup in the configured backup folder. The local profile, including device configuration, lives in `.local-950` beside ng-pc. **Forget the map** clears it and the live prediction history.
 
-**Knowing when it's out of date.** Each stored page remembers which `remote_ui` and which Hub settings it was seen under. The app checks the remote's `remote_ui` and settings file on every connect and every 5 minutes (two checksums; nothing is written), and the Hub's settings with each Hub backup. When something changed:
-- a **banner** at the top of the Remote tab says what changed and how many pages it affects, with *Map the UI now* and *Later*;
-- the **Screen line** turns amber ("map: 23 pages, 9 may be out of date") with a *Remap* link;
-- if the window is in the background and desktop alerts are allowed (the GitHub tab's *Desktop alerts* switch), a **Windows notification** says the same;
-- a guess shown from a page that may be out of date says so on the Screen line.
+Remap verifies a replacement before switching. A failed check keeps the last working preview. Firmware changes flag the preview for review. Rendering follows the bundled simulator version. New firmware features need an updated simulator.
 
-A new `remote_ui` makes every page suspect; a change to the Hub's settings only the pages that list activities or devices (Activities, Activity commands, Devices, Favourites); a new theme starts its own set. Pages that need a running activity (Activity commands, Numpad, Favourites, Gestures) are skipped when no activity is on; once you start one and land on such a page, the banner offers to map them.
-
-**Map the UI** (the link at the end of the Screen line, the *Screen map* section of the Remote tab, or the banner) visits every screen so the map has them all: 19 *Go to* jumps, every device page, then the home pages by swiping left and right. It never taps: no activity, device, power, reboot or reset button is pressed. Then each device's page, by number, as many as the remote's own device list (`/data/remote_rf_config.json`, which the Hub syncs to it) has, named after them in the page list; if that file can't be read, it tries 1, 2, 3… until the remote refuses one: opening a device's page only shows its commands and sends nothing to the device. Left out: *Updates* (that page may start a check). Progress shows on a line under the Screen line, with *Stop*; your own clicks wait until it finishes. The *Screen map* section lists the stored pages for the current theme with their age; pages a jump has reached can be remapped on their own. *Forget the map* starts again from nothing.
+Live screen prediction uses previously observed pages in `screen-map.sqlite` when PC input is enabled.
 
 ## Backups
 
-The **Backups** tab saves the Hub's settings and the 950's files to a folder on this PC (`hub\` and `950\` inside it), without passwords. The folder is `Documents\Harmony-NG backups` unless you set another under *Folder*. A compact panel on the Remote tab shows the last backup of each and has *Back up now*.
+The **Backups** tab saves the Hub's settings and the 950's files to a folder on this PC (`hub` and `950` inside it), without passwords. The folder is `Documents\Harmony-NG backups` unless you set another under *Folder*. Use the overview at the top of **Backups** for quick backups and recent results.
 
 - **Hub:** the settings bundle the Hub exports (`GET /export/bundle`: devices, activities, settings, mappings, keys), with passwords and keys left out as the Hub does by default. It needs the Hub's address and an **admin access token** (`pat_…`). *How to make an access token* in the Backups tab walks through it: the Hub's web app › Settings › Users and access › Access tokens › Make an access token, role Administrator. The token is stored in `hub-token.bin`, encrypted for your Windows user (Windows data protection), and never shown again or sent to the window.
   - *Daily, if changed* (the default) or *Weekly, if changed*: an automatic backup is saved only when the Hub's settings differ from the last backup (the export's own time stamp is ignored). The list says which sections changed.
@@ -131,7 +127,7 @@ The **Backups** tab saves the Hub's settings and the 950's files to a folder on 
 - Each backup is a data file with a `.meta.json` note beside it (when, kind, name, size, what changed, and for the 950 which `remote_ui` it was). *Open folder* opens the folder; *delete* removes a backup after asking.
 - **Restoring** isn't in the app yet. A Hub backup is the file the Hub's own *Restore* page takes; a 950 backup is a normal tar archive.
 - When Harmony-NG's encrypted GitHub gist backups ([PR #1110](https://github.com/Harmony-NG/harmony-ng/pull/1110)) reach your Hub, they'll be listed here too.
-- With `--sim`, backups go to `sim-backups\` next to the app, against a simulated remote, and settings to `settings-sim.json`, so trying things never touches the real ones.
+- With `--sim`, backups go to `sim-backups` next to the app, against a simulated remote, and settings to `settings-sim.json`, so trying things never touches the real ones.
 
 ## How it works
 
@@ -140,7 +136,7 @@ The **Backups** tab saves the Hub's settings and the 950's files to a folder on 
   - The **screen** session asks for the UI state and an MD5 of the displayed framebuffer page. If the hash differs from the frame the window shows, the 950 sends the page through BusyBox `lzop -1`. The bridge decodes it (`lzo1x.py`, pure Python) and checks the hash.
 - **Connecting:** you can start the app before plugging the remote in. Until Windows gives the USB adapter `192.168.2.2`, the app checks for that address twice a second (on this PC only, nothing goes to the remote) and connects as soon as it appears. The log says how long after the link came up it connected.
 - Nothing is written to the remote: ng-pc uses the firmware's own automation client, `/data/ui_inject`, which Harmony-NG's USB install puts there. (Only on earlier builds of DARKFiB3R's fork, which have the service but not the client, can setup put a helper in `/tmp`, checked by MD5 on the remote before use.) Frames are read the same way `ui_inject shot` reads them, but without taking the lease or waking the screen. A remote whose firmware has no automation service is shown view only.
-- The window is `host/PCControlHost.exe`: PC Control's page and the GitHub pane are two WebView2 views in it, with their data in `.webview\` next to the app. It has its own taskbar button and the ng·pc icon. Without it, the page opens in an Edge (or Chrome) app window in its own bare profile, `.edge-harmony-ng\` next to the app, named harmony-ng. Your own browser profiles are never used. Add-ons, sync and Edge's automatic sign-in (`--disable-features=msImplicitSignin`) are off, so no account is attached and no welcome pages or second window open. Delete the folder any time; it's recreated on the next start.
+- The window is `host/PCControlHost.exe`: PC Control's page and the GitHub pane are two WebView2 views in it, with their data in `.webview` next to the app. It has its own taskbar button and the ng·pc icon. Without it, the page opens in an Edge (or Chrome) app window in its own bare profile, `.edge-harmony-ng` next to the app, named harmony-ng. Your own browser profiles are never used. Add-ons, sync and Edge's automatic sign-in (`--disable-features=msImplicitSignin`) are off, so no account is attached and no welcome pages or second window open. Delete the folder any time; it's recreated on the next start.
 - `web/` holds the window. `web/vendor/harmony-remote-ng/` is a copy of the card from [Harmony-NX](https://github.com/DARKFiB3R/harmony-nx) (formerly harmony-remote-ng) (MIT; see `SOURCE.txt` there).
 - `github_watch.py` is the GitHub watcher: conditional REST requests (anonymous, or with the signed-in account's `gh` token), the rules that decide what's an alert, and `github.sqlite`. Start with `--no-github` to turn it off.
 - `setup_check.py` is the setup's step model (local, read-only checks), and `hub_discovery.py` finds Harmony-NG Hubs on the local network (mDNS, `_harmony-ng._tcp`).
@@ -172,7 +168,7 @@ Everything below is in place today.
 **The remote and the Hub**
 - SSH uses Harmony-NG's own owner key, and the remote's identity is checked against Harmony-NG's own records of it. If a remote's key ever changes, ng-pc stops and explains why, and connects again only once you say it's your remote.
 - Nothing is written to the remote: remote control uses the firmware's own client, and backups only read.
-- RF keys (the keys that send commands to your devices through the Hub) are off every time ng-pc starts. *Map the UI* only opens screens and never taps anything.
+- Hub keys (the keys that send commands to your devices through the Hub) are off every time ng-pc starts. Remap locks PC input off and reads configuration over USB.
 
 **GitHub**
 - The GitHub page inside ng-pc is Microsoft's WebView2, the engine inside Edge, so GitHub's own protections apply unchanged. Your password and codes go straight to GitHub, and ng-pc never sees them.
@@ -186,5 +182,5 @@ Run it from a checkout with `ng-pc.cmd` or `py -3.13 pc_control.py` (add `--sim`
 ## Limits
 
 - The remote moves when you let go, not while you drag. A live drag needs a streaming-contact operation in the automation service.
-- The window shows what the remote showed at the last check. Changes nobody at the PC made appear within the *Outside changes* interval.
+- The window shows what the remote showed at the last check. Changes nobody at the PC made appear within the *Check remote* interval.
 - Frames taken while the screen moves can be caught mid-change. They're marked *changed while read* and fetched again at once.

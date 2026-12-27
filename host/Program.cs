@@ -74,6 +74,7 @@ namespace PCControlHost
             Controls.Add(ui);
             gh.BringToFront();
             PlaceOnScreen();
+            FormClosed += (s, e) => floating?.Dispose();
             Load += async (s, e) => await Start();
         }
 
@@ -170,7 +171,9 @@ namespace PCControlHost
 
         void OpenGitHub(string uri)
         {
-            if (IsGitHub(uri)) gh.CoreWebView2?.Navigate(uri);
+            if (!IsGitHub(uri)) return;
+            gh.CoreWebView2?.Navigate(uri);
+            if (floating != null) ShowGitHubWindow();
         }
 
         static void OpenInBrowser(string uri)
@@ -183,6 +186,7 @@ namespace PCControlHost
         {
             var g = gh.CoreWebView2;
             if (g == null) return;
+            if (floating != null && !floating.IsDisposed) backButton.Enabled = g.CanGoBack;
             ToPage("{\"type\":\"gh\",\"url\":" + Json(g.Source) + ",\"title\":" + Json(g.DocumentTitle) +
                    ",\"canGoBack\":" + (g.CanGoBack ? "true" : "false") + "}");
         }
@@ -197,8 +201,19 @@ namespace PCControlHost
             switch (Field(json, "type"))
             {
                 case "hello":
-                    ToPage("{\"type\":\"host\",\"version\":\"1.0\",\"pickShotsFolder\":true}");
+                    ToPage("{\"type\":\"host\",\"version\":\"1.0\",\"pickShotsFolder\":true,\"paneModes\":true}");
+                    if (floating != null) ReportPosition("float");
+                    else if (docked) ReportPosition("right");
                     TellPage();
+                    ReportWidth();
+                    break;
+                case "toggleWide":
+                    BeginInvoke(new Action(() => ToggleWidth(ui.ZoomFactor * DeviceDpi / 96.0)));
+                    break;
+                case "position":
+                    string mode = Field(json, "mode");
+                    double scale = Num(json, "dpr");
+                    BeginInvoke(new Action(() => PositionGitHub(mode, scale)));
                     break;
                 case "pane":      // where the pane is, in the page's CSS pixels
                     paneWanted = Field(json, "visible") == "true";
@@ -214,6 +229,150 @@ namespace PCControlHost
                 case "close": gh.CoreWebView2?.Navigate("about:blank"); break;
                 case "external": OpenInBrowser(Field(json, "url")); break;
             }
+        }
+
+        Form floating;
+        Button backButton;
+        bool docked, wide;
+        Rectangle compactBounds, beforeDock;
+
+        void ReportWidth()
+        {
+            ToPage("{\"type\":\"width\",\"wide\":" + (wide ? "true" : "false") + "}");
+        }
+
+        void ReportPosition(string mode)
+        {
+            ToPage("{\"type\":\"position\",\"mode\":" + Json(mode) + "}");
+        }
+
+        Rectangle WithWidth(Rectangle bounds, int width)
+        {
+            var area = Screen.FromRectangle(bounds).WorkingArea;
+            width = Math.Min(width, area.Width);
+            int left = Math.Max(area.Left, Math.Min(bounds.Left, area.Right - width));
+            return new Rectangle(left, bounds.Top, width, bounds.Height);
+        }
+
+        // Docking borrows room for the pane without changing the chosen console size.
+        void SetDocked(bool right, double scale)
+        {
+            if (right == docked) return;
+            docked = right;
+            if (right)
+            {
+                beforeDock = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+                if (WindowState == FormWindowState.Normal)
+                    Bounds = WithWidth(beforeDock, beforeDock.Width + (int)Math.Ceiling(650 * scale));
+            }
+            else if (!beforeDock.IsEmpty)
+            {
+                if (WindowState != FormWindowState.Normal) WindowState = FormWindowState.Normal;
+                Bounds = beforeDock;
+            }
+        }
+
+        void ToggleWidth(double scale)
+        {
+            if (WindowState != FormWindowState.Normal) WindowState = FormWindowState.Normal;
+            bool restoreDock = docked;
+            if (restoreDock) SetDocked(false, scale);
+            if (!wide)
+            {
+                compactBounds = Bounds;
+                Bounds = WithWidth(Bounds, Math.Max(Width, (int)Math.Ceiling(1640 * scale)));
+            }
+            else Bounds = compactBounds;
+            wide = !wide;
+            if (restoreDock) SetDocked(true, scale);
+            ReportWidth();
+        }
+
+        void ShowGitHubWindow()
+        {
+            if (floating.WindowState == FormWindowState.Minimized) floating.WindowState = FormWindowState.Normal;
+            floating.Activate();
+        }
+
+        void PositionGitHub(string mode, double dpr)
+        {
+            if (IsDisposed || Disposing) return;
+            double scale = dpr > 0 && dpr <= 8 ? dpr : DeviceDpi / 96.0;
+            if (mode == "float" && floating != null)
+            {
+                ShowGitHubWindow();
+                return;
+            }
+            if (mode != "tab" && mode != "right" && mode != "float") return;
+            gh.Visible = false;
+            if (floating != null)
+            {
+                // Move the existing control out before disposing its temporary parent.
+                var previous = floating;
+                floating = null;
+                gh.Dock = DockStyle.None;
+                Controls.Add(gh);
+                gh.BringToFront();
+                previous.Dispose();
+                Activate();
+            }
+            SetDocked(mode == "right", scale);
+            if (mode == "float") FloatGitHub(scale);
+            ReportPosition(mode);
+        }
+
+        void FloatGitHub(double scale)
+        {
+            var area = Screen.FromControl(this).WorkingArea;
+            int width = Math.Min((int)(760 * scale), area.Width);
+            int x = Math.Max(area.Left, Math.Min(Right + 8, area.Right - width));
+            var window = new Form {
+                Text = "GitHub  ·  " + Title, Icon = Icon, BackColor = BackColor,
+                StartPosition = FormStartPosition.Manual,
+                MinimumSize = new Size(460, 280),
+                Bounds = new Rectangle(x, Math.Max(area.Top, Math.Min(Top, area.Bottom - Height)),
+                                       width, Math.Min(Height, area.Height))
+            };
+            window.HandleCreated += (s, e) => {
+                int dark = 1;
+                DwmSetWindowAttribute(window.Handle, 20, ref dark, 4);
+            };
+            window.FormClosing += (s, e) => {
+                if (e.CloseReason != CloseReason.UserClosing || floating != window) return;
+                e.Cancel = true;
+                BeginInvoke(new Action(() => {
+                    if (floating == window) PositionGitHub("tab", 0);
+                }));
+            };
+            var bar = new FlowLayoutPanel {
+                Dock = DockStyle.Top, AutoSize = true, BackColor = BackColor, Padding = new Padding(4)
+            };
+            Button ActionButton(string label, Action action)
+            {
+                var button = new Button {
+                    Text = label, AutoSize = true, FlatStyle = FlatStyle.Flat,
+                    BackColor = Color.FromArgb(38, 42, 52), ForeColor = Color.White
+                };
+                button.FlatAppearance.BorderColor = Color.FromArgb(57, 62, 75);
+                button.Click += (s, e) => action();
+                bar.Controls.Add(button);
+                return button;
+            }
+            backButton = ActionButton("‹ Back", () => {
+                if (gh.CoreWebView2.CanGoBack) gh.CoreWebView2.GoBack();
+            });
+            backButton.Enabled = gh.CoreWebView2.CanGoBack;
+            ActionButton("Open in browser", () => ToPage("{\"type\":\"paneAction\",\"action\":\"browser\"}"));
+            ActionButton("Dock right", () => PositionGitHub("right", ui.ZoomFactor * DeviceDpi / 96.0));
+            ActionButton("Return to tab", () => PositionGitHub("tab", 0));
+            floating = window;
+            window.Controls.Add(bar);
+            window.Show();
+            window.Controls.Add(gh);
+            gh.Dock = DockStyle.Fill;
+            gh.BringToFront();
+            gh.Visible = true;
+            gh.Focus();
         }
 
         void PickShotsFolder(string folder)
@@ -232,6 +391,7 @@ namespace PCControlHost
 
         void PlacePane(double x, double y, double w, double h, double dpr)
         {
+            if (floating != null) return; // the tab's placeholder is hidden while detached
             if (!paneWanted || w < 20 || h < 20) { gh.Visible = false; return; }
             // CSS pixels -> this window's pixels: the page's own devicePixelRatio, which includes
             // the monitor's scaling (120 % here) and any zoom.

@@ -18,6 +18,7 @@ import ctypes.wintypes
 import datetime as dt
 import gzip
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -172,6 +173,57 @@ class Store:
 
 class HubError(RuntimeError):
     pass
+
+
+def ir_status(reply):
+    """Report IR on or off only when both the Hub and every paired screen remote agree."""
+    hub, remotes = reply.get("ir_hub_enabled"), reply.get("ir_remotes")
+    if type(hub) is not bool or not isinstance(remotes, list) or not remotes:
+        return None, "IR requires compatible firmware on the Hub and a paired remote."
+    if any(not isinstance(r, dict) or type(r.get("enabled")) is not bool for r in remotes):
+        return None, "IR is unconfirmed. Wake the remote and check the firmware on each paired remote."
+    if any(r["enabled"] != hub for r in remotes):
+        return None, "The remote and Hub disagree about IR. Check both before using your devices."
+    if reply.get("ok") is not True or reply.get("ir_enabled") is not hub:
+        return None, "The Hub could not confirm the combined IR setting."
+    return hub, ""
+
+
+class _NoHubRedirect(urllib.request.HTTPRedirectHandler):
+    """Keep the saved access token on the Hub the user chose."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def hub_services_request(address, token, service=None, enabled=None):
+    path, data = "/api/services", None
+    if service == "ir" and enabled is None:
+        path += "/ir"
+    elif service is not None:
+        if service not in ("rf", "bt", "ir") or type(enabled) is not bool:
+            raise ValueError("Expected an IR, RF or Bluetooth switch and a boolean.")
+        path += f"/{service}-toggle"
+        data = json.dumps({"enable": enabled}).encode()
+    req = urllib.request.Request(address.rstrip("/") + path, data=data,
+                                 headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    client = urllib.request.build_opener(_NoHubRedirect)
+    try:
+        with client.open(req, timeout=6) as response:
+            reply = json.loads(response.read(65536))
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            raise HubError("The Hub refused access. Check the admin token in Backups.") from None
+        if exc.code == 404:
+            raise HubError("This Hub firmware does not offer service controls.") from None
+        raise HubError(f"Hub services returned HTTP {exc.code}. Check the Hub status again.") from None
+    except (ValueError, OSError, http.client.HTTPException):
+        raise HubError("Could not verify the Hub settings. Check the Hub address and connection.") from None
+    # IR reports partial results using ok=false. Check each emitter in ir_status.
+    if not isinstance(reply, dict) or (reply.get("ok") is not True and service != "ir"):
+        raise HubError("The Hub did not confirm its service settings.")
+    return reply
 
 
 def fetch_bundle(address, token, timeout=30):

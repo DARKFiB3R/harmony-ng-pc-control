@@ -42,7 +42,12 @@ jobs:
           python-version: '3.13'
 
       - name: Unit tests
-        run: python -m unittest test_pc_control
+        run: |
+          python -m unittest test_pc_control
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B test_ng-pc.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node test_ng-pc.cjs
 
       - name: Restore packages (lock file, nuget.org only)
         run: dotnet restore host --locked-mode
@@ -80,6 +85,15 @@ jobs:
           Remove-Item "$stage/host/out/*.pdb"
           $zip = "dist/ng-pc-$env:TAG.zip"
           Compress-Archive -Path $stage -DestinationPath $zip
+          # Check the actual release ZIP, including the offline runtime.
+          $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip).Path)
+          try {
+            foreach ($name in 'offline_map.py','offline950/start.sh','offline950/stock.tgz','offline950/sim950','host/out/PCControlHost.exe') {
+              $entry = $archive.GetEntry("ng-pc/$name")
+              if (!$entry) { $entry = $archive.GetEntry("ng-pc/$name".Replace('/', '\')) }
+              if (!$entry -or !$entry.Length) { throw "Missing release file: $name" }
+            }
+          } finally { $archive.Dispose() }
           $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           $installer = (Get-Content installer/install-ng-pc.cs -Raw).Replace('@@VERSION@@', $env:TAG).Replace('@@SHA256@@', $sha)
           [IO.File]::WriteAllText("$PWD/stage/Installer.cs", $installer)
@@ -101,6 +115,8 @@ jobs:
         run: |
           gh release create $env:TAG --verify-tag (Get-ChildItem dist/*).FullName --title "ng-pc $env:TAG" --notes @"
           Download and double-click **install-ng-pc.exe**. It verifies the release ZIP before installing ng-pc for your Windows user.
+
+          New in this release: navigate the cached 950 UI with PC input off, dock or detach GitHub, and switch between Compact and Wide. Cached navigation requires WSL 2 with Ubuntu on x64 and a local 950 backup or Remap.
 
           Built on GitHub from this tag's source, with signed build provenance. To check it yourself:
           ``gh attestation verify ng-pc-$env:TAG.zip --repo $env:GITHUB_REPOSITORY``

@@ -1,0 +1,282 @@
+"""Run in the isolated ng-pc tree with python -B test_ng-pc.py."""
+import io
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+import offline_map
+from unittest.mock import Mock, patch
+import pc_control as pc
+import screen_map as sm
+
+class LCD(unittest.TestCase):
+    def setUp(self):
+        self.m=sm.ScreenMap(':memory:')
+        self.addCleanup(self.m.close)
+        self.c=c=pc.Controller(lambda: self.fail('unexpected channel'),pc.Bus(),self.m)
+        c.log=Mock()
+        c.theme='test'
+        c.connected=True
+        c.status='online'
+        c.state=dict(view='devices',list_offset=0,screen_on=True,settled=True,busy=False,touch_enabled=True,menu=False,selected_device=2)
+        c.state_at=pc.time.monotonic()
+        c.ui_call=Mock(side_effect=AssertionError('unexpected helper call'))
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        c.settings['backup_root'] = tmp.name
+        self.key=c.pkey(c.state)
+        self.frame=bytes(sm.FRAME_BYTES)
+        self.wheel=dict(kind='path',points=[[120,210],[120,102,100],[120,102,75]])
+        self.m.learn_page(self.key,'Devices',self.frame)
+
+    def test_connect_with_backup_without_firmware_hash(self):
+        c = self.c
+        c.profile = offline_map.SavedProfile(c.settings["backup_root"])
+        c.profile.stamp = dict(files={}, backup=True, theme=c.theme)
+        info = dict(theme=c.theme, ui_md5="current")
+        c.update_remote_info(info)
+        self.assertFalse(c.profile.stale)
+        c.profile.stamp["files"]["remote_ui"] = "previous"
+        c.update_remote_info(info)
+        self.assertTrue(c.profile.stale)
+        c.ui_call.assert_not_called()
+
+    def test_backup_checks_only_saved_files(self):
+        c = self.c
+        c.profile = offline_map.SavedProfile(c.settings["backup_root"])
+        c.profile.stamp = dict(files={offline_map.CONFIG: "a"*64, offline_map.SETTINGS: "b"*64},
+                               backup=True, hub=None)
+        c.set_hub_digest("first")
+        self.assertFalse(c.profile.stale)
+        c.readonly_source = Mock(side_effect=OSError("offline"))
+        c.probe_profile()
+        self.assertFalse(c.map_status()["reasons"])
+        def index(config):
+            return (f"{config*64}  {offline_map.CONFIG}\n{'b'*64}  {offline_map.SETTINGS}\n"
+                    f"{'c'*32}  remote_ui\n{'d'*64}  assets/extra.png\n").encode()
+        c.readonly_source = lambda: Mock(side_effect=[index("a")])
+        c.probe_profile()
+        self.assertFalse(c.profile.stale)
+        c.readonly_source = lambda: Mock(return_value=index("e"))
+        c.probe_profile()
+        self.assertIn("changed", c.profile.stale)
+        c.readonly_source = lambda: Mock(return_value=index("a"))
+        c.probe_profile()
+        self.assertFalse(c.profile.stale)
+
+    def test_denied_profile_reports_the_original_file(self):
+        root = Path(self.c.settings["backup_root"]) / "profile"
+        path = root / "profile.tar"
+        with patch.object(tarfile, "open", side_effect=PermissionError(13, "Access is denied", str(path), 5)):
+            saved = offline_map.SavedProfile(root)
+        self.assertEqual(saved.profile, path)
+        self.assertIn(str(path), saved.stale)
+        self.assertFalse(saved.stamp)
+
+    def test_clean_install_opens_local_backup(self):
+        c = self.c
+        c.set_input(False)
+        c.connected = False
+        c.readonly_source = Mock(side_effect=AssertionError("unexpected remote read"))
+        root = Path(c.settings["backup_root"])
+        cache = root / "profile"
+        c.profile = offline_map.SavedProfile(cache, runner=Mock())
+        engine = c.profile.engine.return_value
+        self.addCleanup(c.profile.close)
+        self.m.forget()
+        self.assertEqual(self.m.counts()["pages"], 0)
+        (root / "950").mkdir()
+        with tarfile.open(root / "950" / "saved.tar.gz", "w:gz") as archive:
+            for name, content in [(offline_map.CONFIG, b'{"activities":[{}],"devices":[]}'),
+                                  (offline_map.SETTINGS, b'theme=test\nprivate=ignore\n'),
+                                  ('unrelated.txt', b'ignore')]:
+                item = tarfile.TarInfo("./" + name)
+                item.size = len(content)
+                archive.addfile(item, io.BytesIO(content))
+        state = dict(view="activities", activityCount=1, devices=0, theme="test")
+        engine.display.return_value = state, bytes([1]) * offline_map.SIZE
+        self.assertEqual(c.browse("", {})[0], "local|sim/activities")
+        with tarfile.open(c.profile.profile) as profile:
+            self.assertNotIn("data/unrelated.txt", profile.getnames())
+            self.assertNotIn(b"private", profile.extractfile("data/" + offline_map.SETTINGS).read())
+        saved = offline_map.SavedProfile(c.profile.root)
+        self.assertTrue(saved.summary()["ready"])
+        self.assertFalse(saved.stale)
+        c.browse("", {})
+        c.profile.engine.assert_called_once()
+        staged = c.profile.engine.call_args.args[0]
+        self.assertEqual(staged.parent, c.profile.profile.parent)
+        self.assertFalse(staged.exists())
+        c.profile.forget()
+        self.m.forget()
+        self.assertIsNone(c.browse("", {}))
+        c.readonly_source.assert_not_called()
+        c.ui_call.assert_not_called()
+        self.assertTrue(c.actions.empty())
+
+    def test_grid_pages_and_local_swipes(self):
+        c = self.c
+        c.state.update(view="activities", selected_activity=9, list_offset=477)
+        start = c.pkey(c.state)
+        self.m.learn_move(self.key, "go:activities:0", start)
+        self.m.learn_page(start, "Activities", self.frame)
+        self.m.learn_page("test|activities/grid0/list0", "Home", self.frame)
+        self.m.learn_page("test|activities/grid2/list0", "End", self.frame)
+        c.set_input(False)
+        home = "test|activities/grid0/list0"
+        second = c.browse(home, self.wheel)[0]
+        self.assertEqual(second, start)
+        third = c.browse(second, self.wheel)[0]
+        self.assertIsNone(c.browse(third, self.wheel))
+        self.assertEqual(c.browse(third, dict(kind="path", points=[[120, 90], [120, 230, 100]]))[0], second)
+        cmd = "test|activity_commands/act9/list0"
+        self.m.learn_page(cmd, "Commands", self.frame)
+        self.assertEqual(c.browse(second, dict(kind="tap", x=165, y=148))[0], cmd)
+        c.ui_call.assert_not_called()
+
+    def test_saved_grid_uses_tiles_and_ignores_focus_changes(self):
+        c = self.c
+        c.set_input(False)
+        home = "test|activities/list0"
+        other = "test|activities/list162"
+        for key in (home, other):
+            self.m.learn_page(key, "Activities", self.frame)
+        for i in (0, 1, 3, 9):
+            dst = f"test|activity_commands/act{i}/list0"
+            self.m.learn_page(dst, "Commands", self.frame)
+        self.m.learn_move(home, "tap:10:4", "test|activity_commands/act1/list0")
+        for x, y, i in [(8, 39, 0), (224, 108, 1), (179, 163, 3)]:
+            hit = c.browse(other, dict(kind="tap", x=x, y=y))
+            self.assertEqual(hit[0], f"test|activity_commands/act{i}/list0")
+            self.assertEqual(c.browse(hit[0], dict(kind="key", code=364))[0], home)
+        for x, y in [(119, 60), (32, 25), (68, 183)]:
+            self.assertIsNone(c.browse(home, dict(kind="tap", x=x, y=y)))
+        self.assertIsNone(c.browse(home, self.wheel))
+        self.assertTrue(c.actions.empty())
+        c.ui_call.assert_not_called()
+
+    def test_local_commands(self):
+        c = self.c
+        c.set_input(False)
+        c.command_preview = [(f"Activity {i}", [str(j) for j in range(21)]) for i in range(12)]
+        for i in range(12):
+            home = f"test|activities/grid{i // 6}/list0"
+            self.m.learn_page(home, "Activities", self.frame)
+            tap = dict(kind="tap", x=60 + 116 * (i % 2), y=75 + 90 * ((i % 6) // 2))
+            key, name, page = c.browse(home, tap)
+            self.assertEqual(name, f"Activity {i}")
+            self.assertEqual(page["labels"][0], "0")
+            key, _, page = c.browse(key, self.wheel)
+            self.assertEqual(page["offset"], 106)
+            self.assertEqual(page["labels"], c.command_preview[i][1])
+            self.assertEqual(c.browse(key, dict(kind="tap", x=65, y=287))[0], key)
+            for _ in range(12):
+                key, _, page = c.browse(key, self.wheel)
+            self.assertEqual(page["offset"], 21 * 53 - 6 - 268)
+            self.assertEqual(c.browse(key, dict(kind="tap", x=65, y=313))[0], home)
+        self.assertTrue(c.actions.empty())
+        c.ui_call.assert_not_called()
+
+    def test_saved(self):
+        c=self.c
+        c.set_input(False)
+        self.assertEqual(c.browse('',{})[0],self.key)
+        for n in [0,7,2,11]:
+            self.m.learn_page(self.key[:-1]+str(n*50),'Devices',self.frame)
+        self.m.learn_page(self.key.replace('dev2','dev3')[:-1]+'20','Other device',self.frame)
+        self.m.learn_page(self.key.replace('test|','other|')[:-1]+'10','Other theme',self.frame)
+        k=c.browse(self.key,self.wheel)[0]
+        self.assertEqual(k,self.key[:-1]+'100')
+        self.assertEqual(c.browse(k,self.wheel)[0],self.key[:-1]+'350')
+        self.assertEqual(c.browse(k,dict(kind='path',points=[[120,92],[120,200,100]]))[0],self.key)
+        self.assertIsNone(c.browse(self.key,dict(kind='wake')))
+        self.assertIsNone(c.browse(self.key,dict(kind='tap',x=33,y=39)))
+        self.assertIsNone(c.browse(self.key.replace('test|','other|'),{}))
+        self.assertIsNone(c.browse(self.key,dict(kind='key',code=115,ms=60)))
+        self.assertTrue(c.actions.empty())
+        c.ui_call.assert_not_called()
+        c.set_input(True)
+        with self.assertRaises(PermissionError): c.browse(k,{})
+
+    def test_learned(self):
+        c=self.c
+        c.set_input(False)
+        other='test|settings/display/list0'
+        self.m.learn_page(other,'Display',self.frame)
+        for a in [dict(kind='key',code=102),dict(kind='go',dest='display'),dict(kind='tap',x=20,y=40),
+                  dict(kind='tap',x=20,y=40,ms=700),dict(kind='path',points=[[200,200],[40,200,90]])]:
+            self.m.learn_move(self.key,sm.action_sig(a),other)
+            self.assertEqual(c.browse(self.key,a)[0],other)
+        self.assertEqual(c.browse(other,dict(kind='go',dest='display'))[0],other)
+        self.assertFalse(c.rf)
+        self.assertTrue(c.actions.empty())
+        c.ui_call.assert_not_called()
+
+    def test_input_fence(self):
+        c=self.c
+        c.submit(self.wheel)
+        with self.assertRaises(PermissionError): c.submit(dict(kind='map'))
+        c.set_input(False)
+        for a in [dict(kind='map'),dict(kind='wake'),dict(kind='go',dest='devices'),self.wheel]:
+            with self.assertRaises(PermissionError): c.submit(a)
+            c.perform(a)
+        self.assertFalse(c.input_on)
+        c.set_input(True)
+        c.actions.put(None)
+        c.input_loop()
+        c.ui_call.assert_not_called()
+
+    def test_last_write_fence(self):
+        c = self.c
+        del c.ui_call
+        c.inp = Mock()
+        c.inp.lock = pc.threading.Lock()
+        epoch = c.input_epoch
+        c.set_input(False)
+        c.set_input(True)
+        with self.assertRaises(PermissionError):
+            c.ui_call("simulator", 1, {"_epoch": epoch})
+        c.inp.send.assert_not_called()
+
+    def test_worker(self):
+        c=self.c
+        c.state_at=0
+        def switch():
+            c.set_input(False)
+            return None
+        c.fresh_state=switch
+        c.perform(self.wheel)
+        c.ui_call.assert_not_called()
+
+    def test_remap_locks_before_read_and_rejects_live_input(self):
+        c = self.c
+        c.profile = Mock(stamp=None, stale=None)
+        c.profile.summary.return_value = {}
+        c.rf = c.keep_awake = True
+        prior = c.input_epoch
+        checked = []
+        def source():
+            checked.append((c.input_on, c.rf, c.keep_awake, c.map_running))
+            with self.assertRaises(PermissionError):
+                c.set_input(True)
+            with self.assertRaises(PermissionError):
+                c.submit(self.wheel)
+            raise RuntimeError("Offline test")
+        c.readonly_source = source
+        c.remap()
+        self.assertTrue(c.remap_gate.acquire(timeout=3))
+        c.remap_gate.release()
+        self.assertEqual(checked, [(False, False, False, True)])
+        self.assertFalse(c.input_on)
+        self.assertFalse(c.map_running)
+        self.assertGreater(c.input_epoch, prior)
+        self.assertTrue(c.actions.empty())
+        c.profile.commit.assert_not_called()
+        c.ui_call.assert_not_called()
+
+    def test_status(self):
+        self.m.learn_move(self.key,'go:devices:0',self.key)
+        self.assertTrue(self.c.map_status()['pages_list'][0]['route'])
+
+if __name__=='__main__': unittest.main()

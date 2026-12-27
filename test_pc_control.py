@@ -404,7 +404,7 @@ class Predictions(unittest.TestCase):
         ctl.settings["predict"] = "off"
         ctl.start_prediction({"kind": "key", "code": 102, "ms": 80})
         self.assertFalse([k for k, _ in ctl.events if k == "predict"])
-        self.assertEqual(ctl.learn_from, ("theme|activities/list0", "key:102"))   # still learns while off
+        self.assertEqual(ctl.learn_from, ("theme|activities/grid0/list0", "key:102"))   # still learns while off
 
     def test_a_drag_guess_always_gets_an_answer(self):
         ctl = self.controller()
@@ -467,6 +467,141 @@ class BackupRules(unittest.TestCase):
         with open(path, "rb") as f:
             self.assertNotIn(b"pat_0123", f.read())
         self.assertEqual(bk.load_token(path), "pat_0123456789abcdef")
+
+
+class HubServices(unittest.TestCase):
+    """Use dummy credentials and a fake HTTP transport. Never connect to hardware."""
+
+    def setUp(self):
+        from unittest.mock import Mock, patch
+        self.runner = object.__new__(pc.BackupRunner)
+        self.runner.sim = False
+        self.runner.service_lock = pc.threading.Lock()
+        self.runner.ctl = Mock(settings={"hub_address": "http://hub.invalid:8089"})
+        self.runner.token_path = Mock()
+        self.runner.token_path.exists.return_value = True
+        self.patch = patch.object(bk, "load_token", return_value="dummy_token")
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+        opener = patch.object(bk.urllib.request, "build_opener")
+        self.client = opener.start().return_value
+        self.addCleanup(opener.stop)
+        self.flags = {"ok": True, "rf_enabled": True, "bt_enabled": False}
+
+    def replies(self, *states):
+        import json
+        from unittest.mock import MagicMock
+        def answer(state):
+            resp = MagicMock()
+            resp.__enter__.return_value.read.return_value = json.dumps(state).encode()
+            return resp
+        self.client.open.side_effect = [answer(s) for s in states]
+
+    def change(self, service, enabled, address="http://hub.invalid:8089"):
+        return self.runner.hub_services(dict(service=service, enabled=enabled, address=address))
+
+    def test_read_filters_settings_and_unsupported_flags(self):
+        self.replies({"ok": True, "rf_enabled": False, "bt_enabled": "no", "secret": "ignored"})
+        status = self.runner.hub_services({})
+        self.assertEqual(status, {"ir": None, "address": "http://hub.invalid:8089", "rf": False, "bt": None})
+        req = self.client.open.call_args.args[0]
+        self.assertEqual(req.get_method(), "GET")
+        self.assertEqual(req.full_url, "http://hub.invalid:8089/api/services")
+        self.assertEqual(req.get_header("Authorization"), "Bearer dummy_token")
+
+    def test_ir_checks_both_emitters_before_and_after_the_write(self):
+        import json
+        services = dict(self.flags, ir_hub_enabled=True)
+        before = {"ok": True, "ir_hub_enabled": True, "ir_remotes": [{"enabled": True}], "ir_enabled": True}
+        after = {"ok": True, "ir_hub_enabled": False, "ir_remotes": [{"enabled": False}], "ir_enabled": False}
+        self.replies(services, before, after, dict(services, ir_hub_enabled=False), after)
+        result = self.change("ir", False)
+        self.assertIs(result["ir"], False)
+        self.assertIs(result["rf"], True)
+        self.assertIs(result["bt"], False)
+        calls = [c.args[0] for c in self.client.open.call_args_list]
+        self.assertEqual([req.get_method() for req in calls], ["GET", "GET", "POST", "GET", "GET"])
+        self.assertTrue(calls[1].full_url.endswith("/api/services/ir"))
+        self.assertTrue(calls[2].full_url.endswith("/api/services/ir-toggle"))
+        self.assertEqual(json.loads(calls[2].data), {"enable": False})
+
+    def test_ir_cannot_claim_off_for_unconfirmed_partial_or_older_firmware(self):
+        for remotes in (None, [], [{"enabled": None}], [{"enabled": True}], [{"enabled": False}, {"enabled": True}]):
+            with self.subTest(remotes=remotes):
+                resp = {"ok": True, "ir_hub_enabled": False, "ir_remotes": remotes, "ir_enabled": False}
+                self.replies(dict(self.flags, ir_hub_enabled=False), resp)
+                self.assertIsNone(self.runner.hub_services({})["ir"])
+        self.replies(self.flags, dict(self.flags, rf_enabled=False, ir_hub_enabled=False))
+        self.assertIsNone(self.runner.hub_services({})["ir"])
+        self.assertIsNone(self.runner.hub_services({})["ir"])
+        self.assertTrue(all(c.args[0].get_method() == "GET" for c in self.client.open.call_args_list))
+
+    def test_ir_partial_write_is_never_reported_as_disabled(self):
+        before = {"ok": True, "ir_hub_enabled": True, "ir_remotes": [{"enabled": True}], "ir_enabled": True}
+        partial = {"ok": False, "ir_hub_enabled": False, "ir_remotes": [{"enabled": None}], "ir_enabled": None}
+        self.replies(dict(self.flags, ir_hub_enabled=True), before, partial)
+        with self.assertRaisesRegex(PermissionError, "only some"):
+            self.change("ir", False)
+
+    def test_switches_change_one_service_and_require_readback(self):
+        import json
+        for name, target in (("rf", False), ("bt", True)):
+            self.client.open.reset_mock()
+            changed = dict(self.flags, **{f"{name}_enabled": target})
+            self.replies(self.flags, {"ok": True}, changed)
+            self.assertIs(self.change(name, target)[name], target)
+            before, write, after = [call.args[0] for call in self.client.open.call_args_list]
+            self.assertEqual([r.get_method() for r in (before, write, after)], ["GET", "POST", "GET"])
+            self.assertTrue(write.full_url.endswith(f"/api/services/{name}-toggle"))
+            self.assertEqual(json.loads(write.data), {"enable": target})
+
+    def test_no_write_on_noop_or_unsupported_service(self):
+        self.replies(self.flags, {"ok": True})
+        self.change("rf", True)
+        with self.assertRaises(ValueError):
+            self.change("bt", True)
+        self.assertTrue(all(c.args[0].get_method() == "GET" for c in self.client.open.call_args_list))
+
+    def test_refuses_uncertain_or_changed_targets(self):
+        with self.assertRaises(ValueError):
+            self.change("rf", "false")
+        with self.assertRaises(PermissionError):
+            self.change("bt", True, "http://other.invalid")
+        with self.assertRaises(ValueError):
+            self.change("dry_run", True)
+        self.runner.sim = True
+        with self.assertRaises(ValueError):
+            self.change("rf", False)
+        self.client.open.assert_not_called()
+
+    def test_change_requires_a_fresh_confirmed_state(self):
+        self.replies(self.flags, {"ok": True}, self.flags)
+        with self.assertRaises(PermissionError):
+            self.change("rf", False)
+
+    def test_refuses_redirect_and_sanitises_failures(self):
+        self.assertIsNone(bk._NoHubRedirect().redirect_request(None, None, 302, "", {}, "http://other.invalid"))
+        self.client.open.side_effect = OSError("dummy_token")
+        with self.assertRaises(bk.HubError) as err:
+            self.runner.hub_services({})
+        self.assertNotIn("dummy_token", str(err.exception))
+
+    def test_service_controls_do_not_operate_the_remote_or_dry_run(self):
+        for bad in ("wifi", "dry_run", "/api/settings"):
+            with self.assertRaises(ValueError):
+                self.change(bad, False)
+        self.runner.token_path.exists.return_value = False
+        with self.assertRaises(ValueError):
+            self.runner.hub_services({})
+        self.client.open.assert_not_called()
+
+    def test_status_without_required_flags_does_not_change_the_hub(self):
+        self.replies({"ok": False}, {"ok": True, "rf_enabled": 1})
+        with self.assertRaises(bk.HubError):
+            self.change("bt", True)
+        with self.assertRaises(ValueError):
+            self.change("rf", False)
+        self.assertTrue(all(call.args[0].data is None for call in self.client.open.call_args_list))
 
 
 class HubBackup(unittest.TestCase):

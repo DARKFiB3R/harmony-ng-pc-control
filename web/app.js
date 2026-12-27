@@ -4,7 +4,7 @@
 import './vendor/harmony-remote-ng/harmony-remote-ng-card.js';
 import { initGitHub, ghEvent } from './github.js';
 import { initBackups, backupsEvent, refresh as refreshBackups, mapEvent, mapProgress } from './backups.js';
-import { initSetup } from './setup.js';
+import { initSetup, setupTab } from './setup.js';
 
 const TOKEN = new URLSearchParams(location.search).get('t') || '';
 const W = 240, H = 320, FRAME_MS = 12, MAX_SEGMENTS = 24, MAX_MS = 10000;
@@ -12,7 +12,7 @@ const $ = (id) => document.getElementById(id);
 
 const ui = {
   settings: { body: 'gloss', buttons: 'shaded', moving: '2fps', idle: '2s', github: '1m', predict: 'line', trail: 'on' },
-  rf: false, keepAwake: false, inputOn: true,
+  rf: false, keepAwake: false, inputOn: false,
   status: 'connecting', state: null, frameSeq: 0, screenOn: true,
   link: [], cpu: [], lastFrame: null, destinations: [],
   pred: null,   // the screen shown is a guess: { id, kind: 'map'|'wait'|'drag', label, t0, seq0 }
@@ -37,8 +37,298 @@ async function get(path) {
   return data;
 }
 
+// Saved pages use their own cursor. Live frame events keep the return picture fresh.
+let offlineIdle;
+let saved = false, savedKey = '', savedPixels = null, modeRevision = 0;
+let browseQueue = Promise.resolve();
+// A preview contains names only. Paint locally and keep it separate from live frames.
+let commandList = null, listFrame = 0, wheelSettle = 0;
+const rowPitch = 53, listTop = 38, listBottom = 306;
+
+function stopListMotion() {
+  if (listFrame) cancelAnimationFrame(listFrame);
+  clearTimeout(wheelSettle);
+  listFrame = wheelSettle = 0;
+}
+
+function paintOffset(offset) {
+  commandList.offset = offset;
+  savedPixels = commandPicture(commandList);
+  if (screenCanvas) drawFrame(savedPixels);
+}
+
+function settleList(speed = 0) {
+  stopListMotion();
+  const { offset, limit } = commandList;
+  const target = Math.max(0, Math.min(limit, Math.round((offset + speed * 325) / rowPitch) * rowPitch));
+  const distance = target - offset;
+  if (!distance) return;
+  const duration = speed ? Math.max(150, Math.min(1000, 3 * Math.abs(distance / speed))) : 150;
+  const start = performance.now();
+  function tick(now) {
+    if (!saved || !commandList) return;
+    const progress = Math.min(1, Math.max(0, (now - start) / duration));
+    paintOffset(offset + distance * (1 - (1 - progress) ** 3));
+    if (progress < 1) listFrame = requestAnimationFrame(tick);
+  }
+  listFrame = requestAnimationFrame(tick);
+}
+
+// FAA1 stores 95 proportional glyphs followed by their 8-bit coverage masks.
+function lcdFont(encoded, colour) {
+  const bytes = Uint8Array.from(atob(encoded), ch => ch.charCodeAt(0));
+  if (bytes.length < 675 || String.fromCharCode(...bytes.slice(0, 4)) !== 'FAA1') return null;
+  const glyphs = [];
+  for (let i = 10; i < 675; i += 7) {
+    const [width, height, x, y, advance, lo, hi] = bytes.slice(i, i + 7);
+    let at = 675 + lo + 256 * hi;
+    if (at + width * height > bytes.length) return null;
+    const tile = document.createElement('canvas');
+    tile.width = width; tile.height = height;
+    if (width && height) {
+      const ctx = tile.getContext('2d');
+      const mask = ctx.createImageData(width, height);
+      for (let p = 0; p < mask.data.length; p += 4) {
+        mask.data.set(colour, p);
+        mask.data[p + 3] = bytes[at++];
+      }
+      ctx.putImageData(mask, 0, 0);
+    }
+    glyphs.push({ tile, x: x << 24 >> 24, y: y << 24 >> 24, advance });
+  }
+  return { glyphs, height: bytes[4] };
+}
+
+async function prepareCommands(page) {
+  const art = page.art;
+  page.iconImages = new Map();
+  await Promise.all(Object.entries(page.icons || {}).map(async ([label, png]) => {
+    const icon = new Image();
+    icon.src = 'data:image/png;base64,' + png;
+    try {
+      await icon.decode();
+      page.iconImages.set(label, icon);
+    } catch { /* Use the full label width if the local PNG is unavailable. */ }
+  }));
+  if (!art?.body) return;
+  page.body = lcdFont(art.body, [245,245,255]);
+  page.heading = lcdFont(art.heading, [255,255,255]);
+  const wall = new Image();
+  wall.src = 'data:image/png;base64,' + art.wall;
+  try { await wall.decode(); page.wall = wall; } catch { /* solid background */ }
+  if (art.frame) {
+    const frame = document.createElement('canvas');
+    frame.width = W; frame.height = H;
+    const bytes = Uint8Array.from(atob(art.frame), ch => ch.charCodeAt(0));
+    frame.getContext('2d').putImageData(toRgba(new Uint16Array(bytes.buffer)), 0, 0);
+    page.frame = frame;
+  }
+}
+
+function lcdText(g, font, text, x, centre, maxWidth) {
+  const chars = Array.from(text, ch => font?.glyphs[ch.charCodeAt(0) - 32]);
+  if (!font || !chars.every(Boolean)) {
+    g.fillText(text, x, centre, maxWidth);
+    return;
+  }
+  let width = chars.reduce((sum, ch) => sum + ch.advance, 0);
+  if (width > maxWidth) {
+    const dot = font.glyphs[14];
+    while (chars.length && width + 3 * dot.advance > maxWidth) width -= chars.pop().advance;
+    chars.push(dot, dot, dot);
+    width += 3 * dot.advance;
+  }
+  if (g.textAlign === 'center') x -= Math.floor(width / 2);
+  const top = Math.floor(centre - font.height / 2);
+  for (const ch of chars) {
+    if (ch.tile.width && ch.tile.height) g.drawImage(ch.tile, x + ch.x, top + ch.y);
+    x += ch.advance;
+  }
+}
+
+function commandPicture({ name, labels, offset, limit, wall, frame, body, heading, iconImages }) {
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  g.fillStyle = '#080c18';
+  g.fillRect(0, 0, W, H);
+  if (wall) g.drawImage(wall, 0, 0, W, H);
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillStyle = '#fff';
+  g.font = 'bold 17px Segoe UI';
+  if (frame) {
+    g.drawImage(frame, 0, 0, W, listTop, 0, 0, W, listTop);
+    g.drawImage(frame, 0, listBottom, W, 14, 0, listBottom, W, 14);
+  } else {
+    g.fillStyle = '#10142b';
+    g.fillRect(0, 0, W, 36);
+    g.fillStyle = '#fff';
+    lcdText(g, heading, name, 120, 15, 216);
+    g.fillStyle = '#51e6ff';
+    g.fillRect(111, 27, 18, 4);
+    g.beginPath(); g.moveTo(111, 318); g.lineTo(120, 309); g.lineTo(129, 318);
+    g.strokeStyle = '#51e6ff'; g.lineWidth = 2; g.stroke();
+  }
+  g.save();
+  g.beginPath();
+  g.rect(0, listTop, W, listBottom - listTop);
+  g.clip();
+  g.textAlign = 'left';
+  g.font = '18px Segoe UI';
+  labels.forEach((label, i) => {
+    const y = listTop + rowPitch * i - Math.round(offset);
+    if (y + 47 <= listTop || y >= listBottom) return;
+    g.fillStyle = '#101831';
+    g.fillRect(8, y, 220, 47);
+    g.fillStyle = '#393459';
+    g.fillRect(12, y + 48, 212, 1);
+    // The saved first five rows include the handset's own icons and lettering.
+    if (frame && i < 5) {
+      g.drawImage(frame, 8, listTop + i * rowPitch, 220, 47, 8, y, 220, 47);
+    } else {
+      g.fillStyle = '#f5f5ff';
+      const icon = iconImages?.get(label);
+      if (icon) g.drawImage(icon, 16, y + 12, 22, 22);
+      const textX = icon ? 44 : 18;
+      lcdText(g, body, label, textX, y + 23.5, 220 - textX);
+    }
+  });
+  g.restore();
+  if (!labels.length) g.fillText('No screen buttons', 120, 150);
+  if (limit) {
+    const height = listBottom - listTop;
+    const thumb = Math.round(height * height / (height + limit));
+    const top = listTop + Math.round((height - thumb) * Math.max(0, Math.min(1, offset / limit)));
+    g.fillStyle = '#8586b5';
+    g.fillRect(237, listTop, 2, height);
+    g.fillStyle = '#c6cce8';
+    g.fillRect(237, top, 2, thumb);
+  }
+  const data = g.getImageData(0, 0, W, H).data;
+  const pixels = new Uint16Array(W * H);
+  for (let i = 0, j = 0; i < pixels.length; i++, j += 4) {
+    pixels[i] = ((data[j] >> 3) << 11) | ((data[j + 1] >> 2) << 5) | (data[j + 2] >> 3);
+  }
+  return pixels;
+}
+
+function browseSaved(action) {
+  const revision = modeRevision;
+  browseQueue = browseQueue.then(async () => {
+    if (!saved || revision !== modeRevision) return;
+    if (action && !savedKey && action.kind !== 'go') {
+      throw Error('No cached screen here. Choose a mapped destination.');
+    }
+    const response = await fetch('/api/map/browse', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-PCC-Token': TOKEN },
+      body: JSON.stringify({ src: savedKey, action }),
+    });
+    if (!response.ok) {
+      if (response.status !== 404) throw Error((await response.json()).error || 'Preview unavailable');
+      if (action?.kind === 'path') throw Error('No further cached page in this direction');
+      if (action?.kind === 'tap' && savedKey.includes('|activities/')) {
+        throw Error('This activity’s command page isn’t cached');
+      }
+      throw Error(action ? 'This move hasn’t been mapped yet' : 'No cache yet. Use Remap or a local 950 backup.');
+    }
+    const preview = response.headers.get('Content-Type')?.startsWith('application/json')
+      ? await response.json() : null;
+    if (preview) await prepareCommands(preview);
+    const pixels = preview ? commandPicture(preview) : new Uint16Array(await response.arrayBuffer());
+    if (!saved || revision !== modeRevision) return;
+    savedKey = decodeURIComponent(response.headers.get('X-Page'));
+    stopListMotion();
+    commandList = preview;
+    savedPixels = pixels;
+    if (screenCanvas) drawFrame(pixels);
+    const grid = savedKey.match(/\/grid(\d+)\//);
+    const offset = savedKey.match(/\/list(\d+)/)?.[1];
+    const label = decodeURIComponent(response.headers.get('X-Label'));
+    clearTimeout(offlineIdle);
+    if (savedKey.includes('|sim/')) {
+      $('pred-text').textContent = 'Cached · ' + label + (ui.mapCounts?.offline?.stale ? ' · needs refresh' : '');
+      if (response.headers.get('X-Idle') === '1') offlineIdle = setTimeout(() => {
+        if (saved && revision === modeRevision) browseSaved({kind:'idle'});
+      },180);
+      return;
+    }
+    if (preview) {
+      $('pred-text').textContent = 'Cached · ' + label;
+      return;
+    }
+    $('pred-text').textContent = 'Cached · ' + label + (grid ? ' · Page ' + (Number(grid[1]) + 1) : '') + (Number(offset) ? ' · ' + offset + ' px' : '');
+  }).catch((e) => {
+    if (saved && revision === modeRevision) {
+      $('pred-text').textContent = 'Cached · ' + e.message;
+      log('error', 'Navigate cached UI · ' + e.message);
+    }
+  });
+}
+
+function changeView(local) {
+  clearTimeout(offlineIdle);
+  clearTimeout(wheelTimer);
+  wheelPending = wheelTimer = wheelNext = 0;
+  modeRevision++;
+  saved = local;
+  savedKey = '';
+  stopListMotion();
+  commandList = null;
+  savedPixels = null;
+  clearTimeout(startPred.safety);
+  ui.pred = null;
+  dragImg = null;
+  clearTrail();
+  kbDown.clear();
+  $('saved-view').hidden = ui.inputOn;
+  $('pred-line').classList.toggle('local', !ui.inputOn);
+  $('pred-line').classList.toggle('saved', saved);
+  $('b-wake').disabled = !ui.inputOn;
+  $('sw-awake').disabled = !ui.inputOn;
+
+  $('sw-rf').disabled = !ui.inputOn;
+  $('b-shot').disabled = saved;
+  $('b-copy').disabled = saved;
+  $('b-refresh').disabled = saved;
+  $('b-go').disabled = !ui.inputOn && !saved;
+  const frameTitle = $('m-frame').previousElementSibling;
+  if (frameTitle) frameTitle.textContent = saved ? 'Last live frame' : 'Last frame';
+  $('saved-view').textContent = saved ? 'Watch live' : 'Navigate cached UI';
+  $('saved-view').title = saved ? 'See the live screen with PC input off' : 'Navigate the cached UI with PC input off';
+  $('pred-text').textContent = saved ? 'Cached · Loading…' : ui.inputOn ? 'Live' : 'Live · PC input off';
+  showPredMark();
+  setScreenOn(ui.screenOn);
+  if (screenCanvas) {
+    screenCanvas.getContext('2d').clearRect(0, 0, W, H);
+    if (!saved && ui.lastFrame) drawFrame(ui.lastFrame);
+  }
+  if (ui.state) showState(ui.state);
+  else if (!saved) $('view-now').textContent = '';
+  if (saved) {
+    browseSaved(null);
+  } else {
+    if (badge) badge.textContent = '';
+    frameAge();
+  }
+}
+
 function act(action) {
-  if (!ui.inputOn) { log('warn', 'PC control is off: turn it on to send input'); return; }
+  if (!ui.inputOn) {
+    clearTimeout(offlineIdle);
+    if (saved && savedKey.includes('|sim/')) { browseSaved(action); return; }
+    if (saved && commandList && action.kind === 'key' && [103, 108].includes(action.code)) {
+      stopListMotion();
+      paintOffset(Math.max(0, Math.min(commandList.limit, commandList.offset + (action.code === 108 ? rowPitch : -rowPitch))));
+      return;
+    }
+    if (saved && savedKey.includes('|preview/') && action.kind === 'tap' && action.y < listBottom) {
+      $('pred-text').textContent = 'Cached · Commands are inactive';
+      return;
+    }
+    if (saved && action.kind !== 'wake') browseSaved(action);
+    return;
+  }
   post('/api/act', action).catch((e) => log('warn', e.message));
 }
 
@@ -115,6 +405,8 @@ async function buildCard() {
     .pc950 .badge { position: absolute; left: 3px; bottom: 3px; padding: 1px 4px; border-radius: 3px; font: 8px/1.3 Consolas, monospace;
                     background: #000a; color: #9fe8b8; pointer-events: none; opacity: .85; }
     .pc950 .badge.stale { color: #ffd27a; }
+    .pc950.saved .badge { background: #ffca75; color: #191d25; font: 700 11px/1.4 'Segoe UI', sans-serif; }
+    .pc950.saved .mark { box-shadow: inset 0 0 0 2px #ffca75; }
     /* Every button keeps its normal look. A button that needs pointing out gets a glowing glyph:
        green = acts on the remote itself, amber = acts on the remote only in Settings and Pairing. */
     .nope { cursor: not-allowed !important; }
@@ -144,7 +436,7 @@ async function buildCard() {
   trailCanvas.width = W; trailCanvas.height = H;
   overlay = document.createElement('div');
   overlay.className = 'off';
-  overlay.textContent = 'Remote screen off. Click to wake it.';
+  overlay.textContent = 'Click here to wake screen';
   badge = document.createElement('div');
   badge.className = 'badge';
   mark = document.createElement('div');
@@ -155,7 +447,8 @@ async function buildCard() {
   for (const ch of scr.children) ch.style.display = 'none';
   scr.append(wrap);
   new MutationObserver(() => { if (!scr.contains(wrap)) scr.append(wrap); }).observe(scr, { childList: true });
-  if (ui.lastFrame) drawFrame(ui.lastFrame);
+  if (saved && savedPixels) drawFrame(savedPixels);
+  else if (!saved && ui.lastFrame) drawFrame(ui.lastFrame);
   setScreenOn(ui.screenOn);
   showPredMark();
   attachTouch(root, wrap);
@@ -183,6 +476,7 @@ addEventListener('resize', () => { clearTimeout(fitCard.t); fitCard.t = setTimeo
 // bridge asks for. So once loaded, the window checks the screen it is on (in that screen's
 // own scaling) and shrinks and moves itself to fit inside the usable area.
 function fitWindow() {
+  if (document.body.matches('.gh-docked, .window-wide')) return;
   const m = 8;
   const aw = screen.availWidth - 2 * m, ah = screen.availHeight - 2 * m;
   const left = (screen.availLeft || 0) + m, top = (screen.availTop || 0) + m;
@@ -218,9 +512,9 @@ function markKeys() {
       el.classList.add('local950'); el.title = `${label}: acts on the remote`;
     } else if (MAYBE_LOCAL.has(code)) {
       el.classList.add('maybe950');
-      el.title = `${label}: acts on the remote in Settings and Pairing` + (ui.rf ? '; otherwise goes to the Hub' : '; elsewhere it needs RF keys on');
+      el.title = `${label}: acts on the remote in Settings and Pairing` + (ui.rf ? '; otherwise goes to the Hub' : '; elsewhere it needs Hub keys on');
     } else {
-      el.title = `${label}: goes to the Hub over RF` + (ui.rf ? '' : ' (turn RF keys on)');
+      el.title = `${label}: goes to the Hub over RF` + (ui.rf ? '' : ' (turn Hub keys on)');
       if (!ui.rf && !(el instanceof SVGElement) && !el.parentElement.closest('.rfoff')) el.classList.add('rfoff');
     }
   }
@@ -260,17 +554,17 @@ function attachKeys(root) {
     } else if (id && NOT_ON_950.test(id)) { log('warn', 'The 950 has no number pad'); return; }
     else if (id) key = KEYMAP[id];
     if (!key) return;
-    pressed = { key, el, t: performance.now() };
+    pressed = { key, el, t: performance.now(), revision: modeRevision };
     el.classList.add('pressed950');
   };
   const up = (ev) => {
     ev.stopPropagation();
     if (!pressed) return;
-    const { key, el, t } = pressed;
+    const { key, el, t, revision } = pressed;
     pressed = null;
     el.classList.remove('pressed950');
     const ms = Math.max(60, Math.min(MAX_MS, Math.round(performance.now() - t)));
-    sendKey(key, ms);
+    if (revision === modeRevision) sendKey(key, ms);
   };
   root.addEventListener('pointerdown', down, true);
   root.addEventListener('pointerup', up, true);
@@ -285,8 +579,8 @@ function attachKeys(root) {
 }
 
 function sendKey([label, code], ms) {
-  if (!LOCAL_KEYS.has(code) && !MAYBE_LOCAL.has(code) && !ui.rf) {
-    addGesture({ n: '–', what: 'key', where: `${label} (${code})`, ms, status: 'refused', detail: 'RF keys off' });
+  if (ui.inputOn && !LOCAL_KEYS.has(code) && !MAYBE_LOCAL.has(code) && !ui.rf) {
+    addGesture({ n: '–', what: 'key', where: `${label} (${code})`, ms, status: 'refused', detail: 'Hub keys off' });
     return;
   }
   act({ kind: 'key', code, ms, label });
@@ -303,25 +597,44 @@ function toScreen(ev) {
 // Listeners sit on the card's shadow root in the capture phase, so they run
 // before (and instead of) the card's own handlers.
 function attachTouch(root, el) {
-  let pts = null, wheelAcc = 0, wheelTimer = 0, wheelAt = null;
+  let pts = null, revision = 0, startOffset = 0, scrolling = false;
   const inside = (ev) => ev.composedPath().includes(el);
   root.addEventListener('pointerdown', (ev) => {
-    if (ev.button !== 0 || !inside(ev)) return;
+    if (ev.button !== 0 || !inside(ev) || (!ui.inputOn && !saved)) return;
     ev.preventDefault(); ev.stopPropagation();
     try { el.setPointerCapture(ev.pointerId); } catch { /* synthetic pointer */ }
     const [x, y] = toScreen(ev);
+    revision = modeRevision;
     pts = [[x, y, performance.now()]];
+    scrolling = false;
+    if (saved && commandList) {
+      stopListMotion();
+      startOffset = commandList.offset;
+      clearTrail();
+      return;
+    }
     clearTrail(); drawTrail(pts);
     dragStart();
   }, true);
   root.addEventListener('pointermove', (ev) => {
-    if (!pts) return;
+    if (!pts || revision !== modeRevision) return;
     ev.stopPropagation();
     const co = ev.getCoalescedEvents ? ev.getCoalescedEvents() : [];
     for (const e of co.length ? co : [ev]) {
       const [x, y] = toScreen(e);
       const last = pts[pts.length - 1];
       if (x !== last[0] || y !== last[1]) pts.push([x, y, e.timeStamp || performance.now()]);
+    }
+    if (saved && commandList) {
+      const last = pts[pts.length - 1];
+      const dy = last[1] - pts[0][1];
+      if (Math.abs(dy) >= 8 && Math.abs(dy) > Math.abs(last[0] - pts[0][0])) scrolling = true;
+      if (scrolling && commandList.limit) {
+        const raw = startOffset - dy;
+        const bound = Math.max(0, Math.min(commandList.limit, raw));
+        paintOffset(bound + (raw - bound) / 3);
+      }
+      return;
     }
     drawTrail(pts);
     dragMove(pts);
@@ -331,29 +644,75 @@ function attachTouch(root, el) {
     ev.stopPropagation();
     const tUp = performance.now();
     const p = pts; pts = null;
+    if (revision !== modeRevision) return;
+    // A fast swipe can reach its endpoint between the last move and release.
+    if (!cancelled && saved && savedKey.includes('|sim/')) {
+      const [x, y] = toScreen(ev);
+      const last = p[p.length - 1];
+      if (x !== last[0] || y !== last[1]) p.push([x, y, tUp]);
+    }
+    if (saved && commandList && (scrolling || cancelled)) {
+      const last = p[p.length - 1];
+      const first = p.find(point => point[2] >= tUp - 60);
+      const elapsed = first && last[2] - first[2];
+      settleList(!cancelled && elapsed >= 8 ? (first[1] - last[1]) / elapsed : 0);
+      return;
+    }
     if (cancelled) { clearTrail(); dragEnd(false); return; }
-    dragEnd(sendContact(p, tUp) === 'path');
+    const kind = sendContact(p, tUp);
+    if (ui.inputOn) dragEnd(kind === 'path');
     setTimeout(clearTrail, 450);
   };
   root.addEventListener('pointerup', (ev) => finish(ev, false), true);
   root.addEventListener('pointercancel', (ev) => finish(ev, true), true);
-  root.addEventListener('wheel', (ev) => {
-    if (!inside(ev)) return;
-    ev.preventDefault(); ev.stopPropagation();
-    wheelAcc += ev.deltaY;
-    wheelAt = wheelAt || toScreen(ev);
-    clearTimeout(wheelTimer);
-    wheelTimer = setTimeout(() => {
-      // Wheel down shows what is further down: the finger moves up the screen.
-      const dist = Math.max(-150, Math.min(150, Math.round(-wheelAcc * 0.5)));
-      const [x, y0] = wheelAt;
-      const sy = Math.max(20, Math.min(H - 20, dist < 0 ? Math.max(y0, 40 - dist) : Math.min(y0, H - 40 - dist)));
-      const ey = Math.max(0, Math.min(H - 1, sy + dist));
-      wheelAcc = 0; wheelAt = null;
-      if (Math.abs(ey - sy) >= 8) act({ kind: 'path', points: [[x, sy], [x, ey, 260], [x, ey, 120]] });
-    }, 120);
-  }, { passive: false, capture: true });
 }
+
+// Listen before the shadow card. A sibling overlay may be hit instead of the canvas.
+// Limit sustained scrolling to one gesture per interval and one pending direction.
+let wheelTimer = 0, wheelNext = 0, wheelPending = 0;
+function canScrollLCD() {
+  if (!ui.inputOn) return saved;
+  return ui.screenOn && !['gestures', 'numpad'].includes(ui.state?.view);
+}
+
+function scrollLCD(ev) {
+  if (!screenCanvas || ev.ctrlKey || ev.metaKey || !ev.deltaY) return;
+  const box = screenCanvas.getBoundingClientRect();
+  if (ev.clientX < box.left || ev.clientX >= box.right ||
+      ev.clientY < box.top || ev.clientY >= box.bottom) return;
+  // A covering dialog or a different tab owns its own wheel events.
+  if (!ev.composedPath().includes($('remote'))) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  if (!canScrollLCD()) return;
+  const scale = ev.deltaMode === 1 ? 40 : ev.deltaMode === 2 ? H : 1;
+  const delta = ev.deltaY * scale;
+  if (saved && commandList) {
+    stopListMotion();
+    paintOffset(Math.max(0, Math.min(commandList.limit, commandList.offset + delta)));
+    wheelSettle = setTimeout(() => settleList(), 100);
+    return;
+  }
+  if (Math.sign(delta) !== Math.sign(wheelPending)) wheelPending = 0;
+  wheelPending += delta;
+  if (wheelTimer) return;
+  const revision = modeRevision;
+  const flush = () => {
+    wheelTimer = 0;
+    const amount = wheelPending;
+    wheelPending = 0;
+    if (!amount || revision !== modeRevision || document.hidden) return;
+    if (!canScrollLCD()) return;
+    // Begin in the list even over the title, clock or footer. Cross tap slop
+    // and a third of a page, then hold the last point past the velocity window.
+    const dy = Math.sign(amount) * Math.min(150, Math.max(108, Math.round(Math.abs(amount))));
+    const y = 160 + Math.round(dy / 2);
+    act({ kind: 'path', points: [[120, y], [120, y - dy, 100], [120, y - dy, 75]] });
+    wheelNext = performance.now() + 340;
+  };
+  wheelTimer = setTimeout(flush, Math.max(24, wheelNext - performance.now()));
+}
+window.addEventListener('wheel', scrollLCD, { passive: false, capture: true });
 
 // Turn a mouse contact into one complete gesture for the helper: a tap (with
 // its real duration, so a long press stays a long press) or a path of at most
@@ -460,7 +819,7 @@ async function fetchFrame(seq) {
       if (got > ui.frameSeq) {
         ui.frameSeq = got;
         ui.lastFrame = new Uint16Array(buf);
-        drawFrame(ui.lastFrame);
+        if (!saved) drawFrame(ui.lastFrame);
         if (ui.pred && got > ui.pred.seq0) endPred(null);
       }
       if (got >= frameWanted) break;
@@ -496,7 +855,7 @@ function drawFrame(px) {
 const HEADER = 36;   // rows a drag leaves in place (status bar and page title)
 let dragImg = null, dragAxis = null, dragPeek = { left: null, right: null };
 
-function predictOn() { return ui.settings.predict !== 'off'; }
+function predictOn() { return ui.inputOn && ui.settings.predict !== 'off'; }
 
 function startPred(p) {
   ui.pred = { ...p, t0: performance.now(), seq0: ui.frameSeq };
@@ -512,21 +871,22 @@ function endPred(info, gaveUp) {
   ui.pred = null;
   clearTrail();
   showPredMark();
-  const ms = info && info.ms != null ? info.ms : Math.round(performance.now() - p.t0);
+  const ms = Math.round(performance.now() - p.t0);
   let text;
-  if (gaveUp) text = 'live (no new picture came)';
-  else if (info && info.cancelled) text = 'live (the action didn\'t run)';
+  if (gaveUp) text = 'no new picture arrived';
+  else if (info && info.cancelled) text = 'the action didn\'t run';
   else {
-    const what = p.kind === 'map' ? 'confirmed' : p.kind === 'drag' ? 'drag confirmed' : 'arrived';
-    text = `${what}${info && info.label ? ' · ' + info.label : ''} · ${ms} ms` + (info && info.matched === false ? ' (a different page than predicted)' : '');
+    const what = p.kind === 'map' ? 'confirmed' : p.kind === 'drag' ? 'drag preview ended' : 'arrived';
+    text = `${what}${info && info.label ? ' · ' + info.label : ''} · ${ms} ms in window` + (info && info.matched === false ? ' (a different page than predicted)' : '');
   }
-  $('pred-text').textContent = text;
+  $('pred-text').textContent = 'Live · ' + text;
 }
 
 function showPredMark() {
   const p = ui.pred;
   const line = $('pred-line');
-  line.className = 'predline' + (p ? (p.kind === 'wait' ? ' wait' : ' map') : '');
+  line.classList.remove('wait', 'map');
+  if (p) line.classList.add(p.kind === 'wait' ? 'wait' : 'map');
   const wrap = screenCanvas && screenCanvas.parentElement;
   if (wrap) {
     wrap.classList.toggle('pred-map', !!p && p.kind !== 'wait');
@@ -563,15 +923,14 @@ async function onPredict(p) {
 }
 
 function onPredictEnd(info) {
+  if (!ui.inputOn) return;
   // id 0: the bridge's answer to an action the window guessed itself (a drag).
   if (!ui.pred || !(ui.pred.id === info.id || (info.id === 0 && ui.pred.kind === 'drag'))) return;
-  info = { ...info, id: ui.pred.id };
-  // A new picture may still be downloading: give it a moment, then show the last real one.
-  setTimeout(() => {
-    if (!ui.pred || ui.pred.id !== info.id) return;
-    if (frameWanted <= ui.frameSeq && ui.lastFrame) drawFrame(ui.lastFrame);
-    endPred(info);
-  }, 250);
+  // An unchanged picture needs no extra timer. A pending download ends
+  // the preview when its pixels actually arrive.
+  if (!info.cancelled && frameWanted > ui.frameSeq) return;
+  if (ui.lastFrame) drawFrame(ui.lastFrame);
+  endPred(info);
 }
 
 function drawRing(x, y) {
@@ -653,9 +1012,21 @@ function showLoad() {
 
 function setScreenOn(on) {
   ui.screenOn = on;
+  if (overlay) {
+    overlay.textContent = ui.inputOn ? 'Screen off. Click to wake.' : 'Live screen off. PC input off.';
+  }
   const wrap = screenCanvas && screenCanvas.parentElement;
-  if (wrap) wrap.classList.toggle('is-off', !on);
-  $('m-screen').textContent = ui.status !== 'online' ? '–' : on ? 'live' : 'off';
+  if (wrap) {
+    wrap.classList.toggle('is-off', !on && !saved);
+    wrap.classList.toggle('saved', saved);
+  }
+  if (badge && saved) badge.textContent = 'CACHED';
+  if (saved) {
+    $('m-screen').textContent = 'Cached';
+    $('m-screen').className = 'dimc';
+    return;
+  }
+  $('m-screen').textContent = ui.status !== 'online' ? '–' : on ? 'Live' : 'off';
   $('m-screen').className = on ? 'okc' : 'dimc';
 }
 
@@ -741,7 +1112,7 @@ function goReceipt(row) {
   } else if (/not_ready|destination_changed|not_acquired/.test(row.detail || '')) {
     $('go-hint').textContent = 'Not now: the remote was busy or moving. Try again';
   } else if (['jumped', 'verified'].includes(row.status)) {
-    $('go-hint').textContent = 'opens the screen directly, no taps';
+    $('go-hint').textContent = '';
   }
 }
 
@@ -753,11 +1124,16 @@ function showHello(h) {
 function showState(st) {
   ui.state = st;
   setScreenOn(!!st.screen_on);
+  if (saved) {
+    $('m-screen-sub').textContent = 'PC input off';
+    $('view-now').textContent = '';
+    return;
+  }
   $('m-screen-sub').textContent = !st.screen_on ? 'screen blanked' : st.busy ? 'busy' : st.settled ? 'settled' : 'moving';
   let where = st.view || '';
   if (st.view === 'settings') where += ` › ${st.settings_page}`;
   if (st.menu) where += ' › menu';
-  $('view-now').textContent = where ? `remote is on: ${where}` : '';
+  $('view-now').textContent = where ? `Current screen · ${where.replace(/[-_]/g, ' ').replace(/^./, (c) => c.toUpperCase())}` : '';
 }
 
 function pressed(id, on) { $(id).setAttribute('aria-pressed', on ? 'true' : 'false'); }
@@ -775,7 +1151,13 @@ function applySettings(s) {
   }
   if ('rf' in s) { ui.rf = s.rf; pressed('sw-rf', ui.rf); markKeys(); }
   if ('keep_awake' in s) { ui.keepAwake = s.keep_awake; pressed('sw-awake', ui.keepAwake); }
-  if ('input_on' in s) { ui.inputOn = s.input_on; pressed('sw-input', ui.inputOn); }
+  if ('input_on' in s) {
+    const changed = !ui.inputReady || ui.inputOn !== s.input_on;
+    ui.inputReady = true;
+    ui.inputOn = s.input_on;
+    pressed('sw-input', ui.inputOn);
+    if (changed) changeView(!ui.inputOn);
+  }
 }
 
 function frameAge() {
@@ -784,7 +1166,7 @@ function frameAge() {
   const m = ui.frameMeta;
   $('m-frame').textContent = `${(m.bytes / 1024).toFixed(0)} KB · ${m.fetch_ms} ms`;
   $('m-frame-sub').textContent = `${age < 10 ? age.toFixed(1) : Math.round(age)} s ago · ${m.verified ? 'hash checked' : 'changed while read'}`;
-  if (badge) {
+  if (!saved && badge) {
     badge.textContent = `#${m.seq} ${m.verified ? '✓' : '~'} ${age < 10 ? age.toFixed(1) : Math.round(age)}s`;
     badge.classList.toggle('stale', !m.verified);
   }
@@ -832,8 +1214,17 @@ function connectEvents() {
   es.addEventListener('receipt', (e) => { const r = JSON.parse(e.data); addGesture(r); goReceipt(r); });
   es.addEventListener('predict', (e) => onPredict(JSON.parse(e.data)));
   es.addEventListener('predict_end', (e) => onPredictEnd(JSON.parse(e.data)));
-  es.addEventListener('map', (e) => { ui.mapCounts = JSON.parse(e.data); mapEvent(ui.mapCounts); });
-  es.addEventListener('map_progress', (e) => mapProgress(JSON.parse(e.data)));
+  es.addEventListener('map', (e) => { ui.mapCounts = JSON.parse(e.data); mapEvent(ui.mapCounts);
+    if (ui.mapCounts.offline?.stale && saved && !ui.mapCounts.running) $('pred-text').textContent = 'Cached · ' + ui.mapCounts.offline.stale;
+  });
+  es.addEventListener('map_progress', (e) => {
+    const p = JSON.parse(e.data);
+    mapProgress(p);
+    if (p.offline && !p.running && !ui.inputOn) {
+      if (!p.stopped) changeView(true);
+      else $('pred-text').textContent = (saved ? 'Cached · ' : 'Live · ') + p.message;
+    }
+  });
   es.addEventListener('backups', (e) => backupsEvent(JSON.parse(e.data)));
   es.addEventListener('pc_load', (e) => { ui.loadApps = JSON.parse(e.data).apps; showLoad(); });
   es.addEventListener('usb', (e) => { const d = JSON.parse(e.data); ui.irq = d.irq_s; ui.irqHigh = d.high; ui.loadApps = d.apps; showLoad(); });
@@ -856,28 +1247,183 @@ function connectEvents() {
 }
 
 // ------------------------------------------------------------------ controls
-$('sw-input').onclick = () => setSetting('input_on', !ui.inputOn);
+const viewSwitch = document.createElement('button');
+viewSwitch.id = 'saved-view';
+viewSwitch.className = 'btn';
+viewSwitch.hidden = true;
+viewSwitch.onclick = () => { if (!ui.inputOn && ui.inputReady) changeView(!saved); };
+$('pred-line').append(viewSwitch);
+$('pred-text').setAttribute('role', 'status');
+$('sw-input').onclick = async () => {
+  const button = $('sw-input');
+  if (button.disabled) return;
+  button.disabled = true;
+  // Fence a pending wheel or held key immediately, before the settings echo.
+  const enable = !ui.inputOn;
+  if (!enable) {
+    ui.inputOn = false;
+    ui.inputReady = false;
+    // Cancel any input in progress without switching to watch mode first.
+    modeRevision++;
+    clearTimeout(wheelTimer);
+    kbDown.clear();
+    $('pred-text').textContent = 'Turning PC input off…';
+  }
+  try {
+    // Enabling always resumes live. A late saved lookup never goes to /api/act.
+    await post('/api/settings', { input_on: enable });
+    // The settings event can arrive before or after the HTTP acknowledgement.
+    if (!ui.inputReady || ui.inputOn !== enable) applySettings({ input_on: enable });
+  } catch (e) {
+    log('error', e.message);
+    try {
+      applySettings({ input_on: (await get('/api/snapshot')).input_on });
+    } catch {
+      changeView(false);
+      $('pred-text').textContent = 'Input change unconfirmed. Watch only.';
+    }
+  } finally {
+    button.disabled = false;
+  }
+};
 $('sw-rf').onclick = () => setSetting('rf', !ui.rf);
 $('sw-awake').onclick = () => setSetting('keep_awake', !ui.keepAwake);
 $('b-wake').onclick = () => act({ kind: 'wake' });
 $('b-reconnect').onclick = () => post('/api/reconnect').catch((e) => log('error', e.message));
-function showShortcut(s) {
-  $('b-shortcut').textContent = s.exists ? 'Update the shortcut' : 'Add to Start menu';
-  $('b-shortcut').title = s.path;
-  $('b-shortcut-remove').hidden = !s.exists;
-  $('shortcut-hint').textContent = s.exists
-    ? 'right-click it in Start to pin it; update it if this folder moves'
-    : 'then right-click it in Start to pin it';
+// Help on hover and keyboard focus. Screen readers use the same text.
+const controls = $('tab-remote');
+// Keep each preference group independent of the outer panel and of the setting values.
+for (const group of document.querySelectorAll('#remote-options details')) {
+  group.open = localStorage.getItem(group.id) === 'open';
+  group.addEventListener('toggle', () => localStorage.setItem(group.id, group.open ? 'open' : 'closed'));
 }
-function shortcut(op) {
-  return post('/api/shortcut', { op }).then(showShortcut).catch((e) => log('error', e.message));
+
+const controlTip = document.createElement('div');
+controlTip.className = 'control-tip';
+controlTip.setAttribute('role', 'tooltip');
+controlTip.hidden = true;
+document.body.append(controlTip);
+let tipTimer;
+function hideControlTip() {
+  clearTimeout(tipTimer);
+  controlTip.hidden = true;
 }
-$('b-shortcut').onclick = () => shortcut('make');
-$('b-shortcut-remove').onclick = () => shortcut('remove');
-shortcut('check');
-$('go').onchange = () => { $('go-index').hidden = $('go').value !== 'device'; };
+function showControlTip(e) {
+  const el = e.target.closest('[aria-description]');
+  if (!el || el.contains(e.relatedTarget)) return;
+  hideControlTip();
+  if (e.type === 'focusin' && !el.matches(':focus-visible')) return;
+  tipTimer = setTimeout(() => {
+    if (!el.getClientRects().length) return;
+    controlTip.textContent = el.getAttribute('aria-description');
+    controlTip.hidden = false;
+    const rect = el.getBoundingClientRect();
+    const x = Math.min(rect.left, innerWidth - controlTip.offsetWidth - 8);
+    const below = rect.bottom + 6;
+    const y = below + controlTip.offsetHeight < innerHeight - 6 ? below : rect.top - controlTip.offsetHeight - 6;
+    controlTip.style.left = Math.max(8, x) + 'px';
+    controlTip.style.top = Math.max(6, y) + 'px';
+  }, e.type === 'focusin' ? 0 : 400);
+}
+controls.addEventListener('pointerover', showControlTip);
+controls.addEventListener('focusin', showControlTip);
+controls.addEventListener('pointerout', (e) => {
+  if (!e.target.closest('[aria-description]')?.contains(e.relatedTarget)) hideControlTip();
+});
+controls.addEventListener('focusout', hideControlTip);
+document.addEventListener('pointerdown', hideControlTip);
+document.addEventListener('scroll', hideControlTip, true);
+window.addEventListener('blur', hideControlTip);
+window.addEventListener('resize', hideControlTip);
+
+// Hub-wide settings. Reading is explicit, and only Apply can request a change.
+const hubServices = {
+  ir: { label: 'IR', tip: 'This stops IR on the remote, Hub and wired blasters. It also affects other paired screen remotes. Check again after restarting.' },
+  rf: { label: 'RF', tip: 'Paired remotes will disconnect. Set IR first. RF is needed to confirm the infrared setting on the remote.' },
+  bt: { label: 'Bluetooth', tip: 'Bluetooth devices will disconnect. They may take a few seconds to reconnect when you switch it back on.' },
+};
+const serviceNote = $('service-note');
+const serviceConfirm = $('service-confirm');
+let serviceState = null;
+let pendingService = null;
+let readingServices = false;
+
+function renderServices() {
+  $('read-services').disabled = readingServices || !!pendingService;
+  $('read-services').textContent = readingServices ? 'Checking…' : serviceState ? 'Refresh' : 'Check Hub';
+  for (const [id, info] of Object.entries(hubServices)) {
+    const btn = $('svc-' + id);
+    const current = serviceState?.[id];
+    const known = typeof current === 'boolean';
+    btn.setAttribute('aria-disabled', String(!known || readingServices || !!pendingService));
+    if (known) btn.setAttribute('aria-pressed', String(current));
+    else btn.removeAttribute('aria-pressed');
+    const unknown = id === 'ir' && serviceState?.ir_note ? 'Unconfirmed' : serviceState ? 'Unavailable' : '—';
+    btn.querySelector('span').textContent = known ? (current ? 'On' : 'Off') : unknown;
+    let help = 'Click Check Hub to read the current setting.';
+    if (known) help = current ? info.tip : 'Enable ' + info.label + ' on this Hub for everyone.';
+    else if (serviceState) help = 'This Hub does not report ' + info.label + ' status.';
+    if (id === 'ir' && !known) {
+      help = serviceState?.ir_note || 'Independent IR requires compatible firmware on the remote and Hub. Check Hub to detect it.';
+    }
+    btn.setAttribute('aria-description', help);
+  }
+}
+
+async function readServices(change = {}) {
+  readingServices = true;
+  serviceConfirm.hidden = true;
+  pendingService = null;
+  serviceNote.textContent = '';
+  serviceNote.classList.remove('error');
+  renderServices();
+  try {
+    serviceState = await post('/api/hub/services', change);
+    if (change.service) serviceNote.textContent = hubServices[change.service].label + (change.enabled ? ' enabled.' : ' disabled.');
+  } catch (err) {
+    serviceState = null;
+    serviceNote.textContent = err.message;
+    serviceNote.classList.add('error');
+  } finally {
+    readingServices = false;
+    renderServices();
+  }
+}
+
+$('read-services').onclick = () => readServices();
+renderServices();
+for (const [service, info] of Object.entries(hubServices)) {
+  const btn = $('svc-' + service);
+  btn.onclick = () => {
+    if (btn.getAttribute('aria-disabled') === 'true') return;
+    const enabled = !serviceState[service];
+    pendingService = { address: serviceState.address, service, enabled };
+    const action = (enabled ? 'Enable ' : 'Disable ') + info.label;
+    $('service-question').textContent = action + ' on ' + serviceState.address + '? ' +
+      (enabled ? 'This affects everyone using this Hub.' : info.tip);
+    $('service-apply').textContent = action;
+    serviceNote.textContent = '';
+    serviceConfirm.hidden = false;
+    renderServices();
+    $('service-cancel').focus();
+  };
+}
+$('service-cancel').onclick = () => {
+  const target = pendingService.service;
+  pendingService = null;
+  serviceConfirm.hidden = true;
+  renderServices();
+  $('svc-' + target).focus();
+};
+$('service-apply').onclick = () => { if (pendingService) readServices(pendingService); };
+
+$('go').onchange = () => {
+  $('go-hint').textContent = '';
+  $('go-index').hidden = $('go').value !== 'device';
+};
 $('b-go').onclick = () => {
   const dest = $('go').value;
+  $('jump-menu').hidePopover();
   act(dest === 'device' ? { kind: 'go', dest, index: Number($('go-index').value) || 0 } : { kind: 'go', dest });
 };
 for (const seg of document.querySelectorAll('.seg[data-setting]')) {
@@ -971,14 +1517,15 @@ $('b-uilog').onclick = async () => {
 };
 
 // ------------------------------------------------------------------ collapsible panels
-// Every panel's heading opens and closes it, like the Screen map section; the window remembers.
+// Every panel's heading opens and closes it, like the Screen settings section; the window remembers.
 function makeCollapsible() {
   const closed = new Set(JSON.parse(localStorage.getItem('closed-panels') || '[]'));
   const save = () => localStorage.setItem('closed-panels', JSON.stringify([...closed]));
   for (const panel of document.querySelectorAll('.tab-body .panel')) {
     const h = panel.querySelector(':scope > h3');
     if (!h) continue;
-    const name = (panel.closest('.tab-body').id + ':' + (h.firstChild.textContent || '').trim()).toLowerCase();
+    const key = h.dataset.key || h.firstChild.textContent || '';
+    const name = (panel.closest('.tab-body').id + ':' + key.trim()).toLowerCase();
     h.classList.add('toggle');
     h.setAttribute('role', 'button');
     h.setAttribute('aria-expanded', closed.has(name) ? 'false' : 'true');
@@ -991,37 +1538,127 @@ function makeCollapsible() {
       save();
     });
   }
-  // the Screen map section (a <details>) is remembered the same way
+  // the Screen settings section (a <details>) is remembered the same way
   const map = $('map-sec');
   if (localStorage.getItem('map-open') === '1') map.open = true;
   map.addEventListener('toggle', () => localStorage.setItem('map-open', map.open ? '1' : '0'));
 }
 makeCollapsible();
 
+// Pane height is independent of row count. The log fills spare space until resized.
+function resizeHistory(box, label, container = box) {
+  const grip = document.createElement('div');
+  grip.className = 'resize-grip';
+  grip.setAttribute('role', 'separator');
+  grip.setAttribute('aria-orientation', 'horizontal');
+  grip.setAttribute('aria-label', 'Resize ' + label);
+  grip.setAttribute('aria-controls', box.id);
+  grip.setAttribute('aria-valuemin', '88');
+  grip.setAttribute('aria-valuemax', '1200');
+  grip.title = 'Drag or use Up and Down to resize. Double-click or press Home to reset.';
+  grip.tabIndex = 0;
+  container.append(grip);
+  const key = 'height:' + box.id;
+  function size(px) {
+    const value = Math.min(1200, Math.max(88, Math.round(px)));
+    box.style.setProperty('--panel-height', value + 'px');
+    box.classList.add('custom');
+    grip.setAttribute('aria-valuenow', value);
+  }
+  function save() {
+    localStorage.setItem(key, String(box.offsetHeight));
+  }
+  function reset() {
+    box.classList.remove('custom');
+    box.style.removeProperty('--panel-height');
+    localStorage.removeItem(key);
+  }
+  const saved = Number(localStorage.getItem(key));
+  if (saved) size(saved);
+  new ResizeObserver(() => {
+    if (box.offsetHeight) grip.setAttribute('aria-valuenow', box.offsetHeight);
+  }).observe(box);
+  let start;
+  grip.addEventListener('pointerdown', (e) => {
+    if (!e.isPrimary || e.button !== 0) return;
+    grip.setPointerCapture(e.pointerId);
+    start = { y: e.clientY, height: box.offsetHeight };
+  });
+  grip.addEventListener('pointermove', (e) => {
+    if (start && grip.hasPointerCapture(e.pointerId)) size(start.height + e.clientY - start.y);
+  });
+  grip.addEventListener('lostpointercapture', () => {
+    if (start && box.classList.contains('custom')) save();
+    start = null;
+  });
+  grip.addEventListener('dblclick', reset);
+  grip.addEventListener('keydown', (e) => {
+    if (e.key === 'Home') reset();
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      size(box.offsetHeight + (e.key === 'ArrowDown' ? 16 : -16));
+      save();
+    } else return;
+    e.preventDefault();
+    e.stopPropagation();   // Keep arrow presses out of the 950 keyboard handler.
+  });
+}
+resizeHistory($('gesture-panel'), 'Gestures');
+resizeHistory($('log-panel'), 'Log');
+const mapPanel = $('map-sec');
+const pageList = mapPanel.querySelector('.sec-body');
+pageList.id = 'map-table';
+resizeHistory(pageList, 'cached pages', mapPanel);
+
+
 // ------------------------------------------------------------------ tabs
 function selectTab(name) {
+  $('jump-menu').hidePopover();
   shotMenu.hidePopover();
+  if ($('controls-keys').matches(':popover-open')) $('controls-keys').hidePopover();
+  hideControlTip();
+  if (pendingService) {
+    pendingService = null;
+    serviceConfirm.hidden = true;
+    renderServices();
+  }
   document.body.dataset.tab = name;
   for (const b of document.querySelectorAll('.tabs [data-tab]')) b.setAttribute('aria-selected', b.dataset.tab === name ? 'true' : 'false');
   $('tab-remote').hidden = name !== 'remote';
   $('tab-github').hidden = name !== 'github';
   $('tab-backups').hidden = name !== 'backups';
+  $('tab-setup').hidden = name !== 'setup';
+  setupTab(name === 'setup');
   localStorage.setItem('tab', name);
 }
 document.querySelector('.tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) selectTab(b.dataset.tab); });
-selectTab(['github', 'backups'].includes(localStorage.getItem('tab')) ? localStorage.getItem('tab') : 'remote');
 // A fault in a side tab must never stop the remote from loading.
 for (const [name, init] of [['GitHub', () => initGitHub({ post, log, selectTab })],
   ['Backups', () => initBackups({ post, log, selectTab, token: TOKEN })],
   ['Setup', () => initSetup({ post, get, log, selectTab })]]) {
   try { init(); } catch (e) { log('error', `${name} tab: ${e.message}`); console.error(e); }
 }
+selectTab(['github', 'backups', 'setup'].includes(localStorage.getItem('tab')) ? localStorage.getItem('tab') : 'remote');
+
 
 // Keyboard: the remote's keys while the window has focus and the Remote tab is showing.
 const KB = { a: ['Activities', 364], d: ['Devices', 102], ArrowUp: ['Up', 103], ArrowDown: ['Down', 108],
   ArrowLeft: ['Left', 105], ArrowRight: ['Right', 106], Enter: ['OK', 352], Escape: ['Exit', 174], m: ['Menu', 139] };
 const kbDown = new Map();
 addEventListener('keydown', (e) => {
+  if ($('controls-keys').matches(':popover-open') || $('jump-menu').matches(':popover-open')) return;
+  if (e.key === 'Escape' && !controlTip.hidden && !pendingService) {
+    hideControlTip();
+    e.preventDefault();
+    return;
+  }
+  if (e.key === 'Escape' && pendingService && document.body.dataset.tab === 'remote') {
+    hideControlTip();
+    $('service-cancel').click();
+    e.preventDefault();
+    return;
+  }
+  if (e.target.closest?.('.resize-grip, #saved-view')) return;
+  if (pendingService || (e.key === 'Enter' && e.target.closest?.('#tab-remote button, #tab-remote summary'))) return;
   if (e.target.closest && e.target.closest('select, input, textarea') || e.ctrlKey || e.altKey || e.metaKey) return;
   if (document.body.dataset.tab !== 'remote') return;
   if (shotMenu.matches(':popover-open') || (e.key === 'Enter' && e.target.closest?.('.shot-split'))) return;
