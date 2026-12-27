@@ -8,7 +8,7 @@ Two modes are available:
 - **Safe:** Explore all screens and menus offline via a mapped copy of your interface—without sending commands to your devices or triggering Activities *(or switch to **Watch live** for view-only mirroring of the connected remote)*.
 
 
-**[Download ng·pc v2.0.1 for Windows](https://github.com/DARKFiB3R/harmony-ng-pc-control/releases/tag/v2.0.1)** · **[User guide](docs/user-guide.md)** · **[Feature List](#feature-list)**
+**[Download ng·pc v2.0.2 for Windows](https://github.com/DARKFiB3R/harmony-ng-pc-control/releases/tag/v2.0.2)** · **[User guide](docs/user-guide.md)** · **[Feature List](#feature-list)**
 
 ## Quick start
 

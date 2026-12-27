@@ -1,10 +1,10 @@
-# ng·pc v2.0.1 user guide
+# ng·pc v2.0.2 user guide
 
 [Back to the README](../README.md)
 
 ## Install and set up
 
-1. On Windows, download **install-ng-pc.exe** from the [v2.0.1 release](https://github.com/DARKFiB3R/harmony-ng-pc-control/releases/tag/v2.0.1). Double-click it and press **Enter**. The installer verifies the ZIP, uses winget to install missing Python 3.13 and WebView2 dependencies, and adds **ng·pc** to Start.
+1. On Windows, download **install-ng-pc.exe** from the [v2.0.2 release](https://github.com/DARKFiB3R/harmony-ng-pc-control/releases/tag/v2.0.2). Double-click it and press **Enter**. The installer verifies the ZIP, uses winget to install missing Python 3.13 and WebView2 dependencies, and adds **ng·pc** to Start.
 2. Open **ng·pc**. **Setup** looks for the owner key created by the [Harmony-NG](https://github.com/Harmony-NG/harmony-ng) installer. Choose **I have a key file** if you keep it elsewhere.
 3. Connect your 950 by USB and click **Next** as each check passes. If detection stalls, wake the screen and check that the cable carries data. If Setup reports **View only**, follow its firmware instructions for live control.
 4. Select your Hub. For Hub backups, create an administrator access token in the Hub web app and save it in Setup. Check the backup folder and optionally sign in to GitHub. Choose **Later** where offered and reopen **Setup** to finish.

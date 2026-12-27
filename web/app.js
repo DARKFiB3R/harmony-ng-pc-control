@@ -406,7 +406,7 @@ async function buildCard() {
     const logo = new Image();
     logo.alt = 'ng·pc';
     logo.src = 'ng-pc.png';
-    logo.height = 20;
+    logo.height = 18;
     logo.style.verticalAlign = 'middle';
     wordmark.replaceChildren(logo);
   }
@@ -414,6 +414,7 @@ async function buildCard() {
   st.textContent = `
     .rm-wrap { min-height: 0 !important; background: transparent !important; }
     .rm { --remote-scale: 1 !important; }
+    .remote-wordmark { text-align: right; padding-right: 6px; }
     :host { background: transparent !important; }
     .screen { padding: 0 !important; background: #000 !important; border-color: #000 !important; overflow: hidden; }
     .pc950 { position: relative; width: 100%; aspect-ratio: 3 / 4; touch-action: none; cursor: crosshair; user-select: none; }
