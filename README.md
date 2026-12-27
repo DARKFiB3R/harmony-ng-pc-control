@@ -18,7 +18,7 @@ Two modes are available:
 
 To explore your own menus offline, see [Cached navigation and Remap](docs/user-guide.md#cached-navigation-and-remap).
 
-<img width="880" alt="ng·pc Remote tab in Safe mode with cached commands" src="docs/screenshot.png" />
+<img width="880" alt="ng·pc Remote tab in Safe mode with cached commands" src="docs/screenshot.png?v=fec4e0b8" />
 
 ## Feature List
 
@@ -70,7 +70,7 @@ The Windows installer omits this development tool.
 <details>
 <summary><strong>View The GitHub Tab details</strong></summary>
 
-<img width="880" alt="ng·pc GitHub tab with alerts, pull requests and the GitHub pane" src="docs/screenshot-github.png" />
+<img width="880" alt="ng·pc GitHub tab with alerts, pull requests and the GitHub pane" src="docs/screenshot-github.png?v=41aee280" />
 
 Follow [Harmony-NG](https://github.com/Harmony-NG/harmony-ng) development inside ng·pc. Choose **Every 1 min**, **5 min** or **Off** for automatic checks. Anonymous checks run at most every 10 minutes. Select **Check now** to refresh at any time and enable **Desktop alerts** if you’d like notifications.
 
