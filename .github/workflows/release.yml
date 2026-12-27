@@ -77,7 +77,7 @@ jobs:
           $stage = "stage/ng-pc"
           New-Item -ItemType Directory -Force $stage, dist | Out-Null
           # exactly the tagged source, nothing from the runner
-          git archive --format=tar --output=stage/source.tar HEAD -- . ':(exclude)installer/'
+          git archive --format=tar --output=stage/source.tar HEAD -- . ':(exclude)installer/' ':(exclude)sim950.py' ':(exclude)test*.py' ':(exclude)test*.cjs'
           if ($LASTEXITCODE -ne 0) { throw "could not archive the tagged source" }
           tar -xf stage/source.tar -C $stage
           if ($LASTEXITCODE -ne 0) { throw "could not unpack the tagged source" }
@@ -89,7 +89,7 @@ jobs:
           # Check the actual release ZIP, including the offline runtime.
           $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip).Path)
           try {
-            foreach ($name in 'offline_map.py','offline950/start.sh','offline950/stock.tgz','offline950/sim950','host/out/PCControlHost.exe') {
+            foreach ($name in 'web/ng-pc.png','offline_map.py','offline950/start.sh','offline950/stock.tgz','offline950/sim950','host/out/PCControlHost.exe') {
               $entry = $archive.GetEntry("ng-pc/$name")
               if (!$entry) { $entry = $archive.GetEntry("ng-pc/$name".Replace('/', '\')) }
               if (!$entry -or !$entry.Length) { throw "Missing release file: $name" }
@@ -117,7 +117,7 @@ jobs:
           gh release create $env:TAG --verify-tag (Get-ChildItem dist/*).FullName --title "ng-pc $env:TAG" --notes @"
           Download and double-click **install-ng-pc.exe**. It verifies the release ZIP before installing ng-pc for your Windows user.
 
-          New in this release: navigate the cached 950 UI with PC input off, dock or detach GitHub, and switch between Compact and Wide. Cached navigation requires WSL 2 with Ubuntu on x64 and a local 950 backup or Remap.
+          Remote input starts in Safe on first use and remembers your last mode. Choose Active for live touchscreen and hardware controls. Remap returns to Safe. This build also adds the ng·pc handset logo and clearer Gesture log and System log labels.
 
           Built on GitHub from this tag's source, with signed build provenance. To check it yourself:
           ``gh attestation verify ng-pc-$env:TAG.zip --repo $env:GITHUB_REPOSITORY``

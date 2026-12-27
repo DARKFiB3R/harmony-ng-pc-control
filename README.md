@@ -1,17 +1,17 @@
 # ng·pc
 
 **ng·pc** is built with the ongoing development of Harmony-NG in mind. It lets you mirror and control a Harmony Elite 950 running Harmony-NG from Windows over USB *(currently the only supported remote)*.<br>
-The remote's LCD screen is mirrored live, or you can switch to **cached mode** to explore all screens and menus via a mapped copy of your interface—without sending commands to your devices or triggering Activities.
+Choose **Safe** to explore cached menus locally or watch the live LCD without sending input. Choose **Active** to control the 950 with your mouse and keyboard. ng·pc starts in Safe on first use and remembers your last mode.
 
-**[Download ng·pc v0.2.2 for Windows](https://github.com/DARKFiB3R/harmony-ng-pc-control/releases/tag/v0.2.2)** · **[User guide](docs/user-guide.md)** · **[Feature List](#feature-list)**
+**[Download ng·pc v2.0.1 for Windows](https://github.com/DARKFiB3R/harmony-ng-pc-control/releases/tag/v2.0.1)** · **[User guide](docs/user-guide.md)** · **[Feature List](#feature-list)**
 
 ## Quick start
 
-1. Download `install-ng-pc.exe` from the release, run it and press **Enter**. Open **ng-pc** from Start.
+1. Download `install-ng-pc.exe` from the release, run it and press **Enter**. Open **ng·pc** from Start.
 2. Connect the 950 with a USB data cable. Follow **Setup** to check your Harmony-NG owner key and firmware. Choose **Later** for optional steps.
-3. Open **Remote**. **PC input starts on** so gestures can reach the remote. **Hub keys** starts off. To observe safely, switch **PC input** off and choose **Watch live**.
+3. On **Remote**, check **Remote input**. **Safe** opens your cache if available. Without a map, you’ll see **Safe · Watch live**. Choose **Remap** under **Screen settings** to build a cache or switch to **Active** to control the connected 950.
 
-Every copy includes the 950 simulator. To explore your own menus offline, see [Cached navigation and Remap](docs/user-guide.md#cached-navigation-and-remap).
+To explore your own menus offline, see [Cached navigation and Remap](docs/user-guide.md#cached-navigation-and-remap).
 
 <img width="880" height="1145" alt="ng·pc showing the Harmony 950 and its controls" src="docs/screenshot.png" />
 
@@ -23,21 +23,17 @@ Every copy includes the 950 simulator. To explore your own menus offline, see [C
 <details>
 <summary><strong>Live Screen Mirroring &amp; Safe Input</strong></summary>
 
-Mirror the 950’s LCD live over USB. **Hub keys** starts off. For view-only mode, turn **PC input** off and choose **Watch live**.
+Use **Remote input** to switch modes. ng·pc remembers the selection across restarts.
+
+- **Safe** keeps taps, swipes and keys local. Choose **Watch live** for view-only USB mirroring or **Navigate cached UI** to return to the map. Without a cache, Safe opens the live view and offers **Remap**.
+- **Active** mirrors the screen live and sends gestures and hardware buttons to the 950. Power, Volume and the D-pad can control real devices. Screen taps can start Activities.
 
 </details>
 
 <details>
 <summary><strong>Cached Navigation &amp; Remap</strong></summary>
 
-Connect the 950 by USB and choose **Remap** under **Screen settings**. Remap locks **PC input** off while it reads the remote’s configuration. Once the map is ready, unplug the remote and explore the cached menus offline without sending device commands or starting Activities.
-
-</details>
-
-<details>
-<summary><strong>Built-in 950 Simulator</strong></summary>
-
-Run `py -3.13 pc_control.py --sim` from the app folder to try navigation, controls and backups without connecting hardware. By default, the simulator saves backups in `sim-backups` beside the app and uses its own `settings-sim.json`, keeping your regular backup folders separate.
+Connect the 950 by USB and choose **Remap** under **Screen settings**. Remap switches to **Safe** and stays there after it reads the remote’s configuration. Once the map is ready, unplug the remote and explore the cached menus offline without sending device commands or starting Activities.
 
 </details>
 
@@ -64,7 +60,6 @@ The **Backups** tab saves the Hub's settings and the 950's files to a folder on 
 - Each backup is a data file with a `.meta.json` note beside it (when, kind, name, size, what changed, and for the 950 which `remote_ui` it was). *Open folder* opens the folder; *delete* removes a backup after asking.
 - **Restoring** isn't in the app yet. A Hub backup is the file the Hub's own *Restore* page takes; a 950 backup is a normal tar archive.
 - When Harmony-NG's encrypted GitHub gist backups ([PR #1110](https://github.com/Harmony-NG/harmony-ng/pull/1110)) reach your Hub, they'll be listed here too.
-- With `--sim`, backups go to `sim-backups` next to the app, against a simulated remote, and settings to `settings-sim.json`, so trying things never touches the real ones.
 
 </details>
 
@@ -91,7 +86,7 @@ Plug in the 950. ng·pc connects automatically when Windows assigns `192.168.2.2
 - `screen_map.py` is the screen map, and `backups.py` the Hub and 950 backups (see above).
 - The icon, `web/icon.ico` (the window's and the Start menu shortcut's), shows ng·pc from 48 px up and, below that, ng over pc on a dark tile so it stays readable in a title bar. It follows the h·ng mark of [ha-harmony-ng](https://github.com/Harmony-NG/ha-harmony-ng) and is set in Glacial Indifference Bold (SIL Open Font License). `tools/make_icon.py` redraws it from the font file.
 - `tools/tour_every_page.py` visits every page of a running PC Control (jumps, swipes and keys; no taps) and prints, per move, whether the page was predicted and matched, with timings.
-- `sim950.py` is the simulated 950. `test_pc_control.py` holds the host tests: `py -3.13 -B test_pc_control.py`.
+- `test_pc_control.py` holds the host tests: `py -3.13 -B test_pc_control.py`.
 
 ## Security
 
@@ -116,7 +111,7 @@ Everything below is in place today.
 **The remote and the Hub**
 - SSH uses Harmony-NG's own owner key, and the remote's identity is checked against Harmony-NG's own records of it. If a remote's key ever changes, ng·pc stops and explains why, and connects again only once you say it's your remote.
 - Nothing is written to the remote: remote control uses the firmware's own client, and backups only read.
-- Hub keys (the keys that send commands to your devices through the Hub) are off every time ng·pc starts. Remap locks PC input off and reads configuration over USB.
+- **Remote input** defaults to **Safe** on first use. If you close ng·pc in **Active**, it reopens in **Active**. Switch to **Safe** to discard pending input and turn off **Keep awake**. Remap locks input in Safe while reading over USB and saves Safe as the current mode. **Hub services** controls the Hub independently in either mode.
 
 **GitHub**
 - The GitHub page inside ng·pc is Microsoft's WebView2, the engine inside Edge, so GitHub's own protections apply unchanged. Your password and codes go straight to GitHub, and ng·pc never sees them.
@@ -125,7 +120,7 @@ Everything below is in place today.
 
 ## Working on ng·pc
 
-Run it from a checkout with `ng-pc.cmd` or `py -3.13 pc_control.py` (add `--sim` for the simulated 950). The tests are `py -3.13 -B test_pc_control.py`. The window program builds with the .NET SDK: `dotnet build -c Release host` (close ng·pc first: Windows won't replace a running program). A release is built by pushing a version tag (`v1.2.3`), which runs `.github/workflows/release.yml`.
+Run it from a checkout with `ng-pc.cmd` or `py -3.13 pc_control.py`. The tests are `py -3.13 -B test_pc_control.py`. The window program builds with the .NET SDK: `dotnet build -c Release host` (close ng·pc first: Windows won't replace a running program). A release is built by pushing a version tag (`v1.2.3`), which runs `.github/workflows/release.yml`.
 
 ## Limits
 

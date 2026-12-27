@@ -12,7 +12,7 @@ const $ = (id) => document.getElementById(id);
 
 const ui = {
   settings: { body: 'gloss', buttons: 'shaded', moving: '2fps', idle: '2s', github: '1m', predict: 'line', trail: 'on' },
-  rf: false, keepAwake: false, inputOn: false,
+  keepAwake: false, inputOn: false,
   status: 'connecting', state: null, frameSeq: 0, screenOn: true,
   link: [], cpu: [], lastFrame: null, destinations: [],
   pred: null,   // the screen shown is a guess: { id, kind: 'map'|'wait'|'drag', label, t0, seq0 }
@@ -226,6 +226,11 @@ function browseSaved(action) {
     });
     if (!response.ok) {
       if (response.status !== 404) throw Error((await response.json()).error || 'Preview unavailable');
+      if (!action && saved && revision === modeRevision) {
+        changeView(false);
+        $('pred-text').textContent = 'Safe · Watch live · Use Remap to cache screens';
+        return;
+      }
       if (action?.kind === 'path') throw Error('No further cached page in this direction');
       if (action?.kind === 'tap' && savedKey.includes('|activities/')) {
         throw Error('This activity’s command page isn’t cached');
@@ -266,6 +271,10 @@ function browseSaved(action) {
   });
 }
 
+function hasCache(map) {
+  return !!(map?.offline?.ready || map?.theme_pages || (!map?.theme && map?.pages));
+}
+
 function changeView(local) {
   clearTimeout(offlineIdle);
   clearTimeout(wheelTimer);
@@ -281,13 +290,12 @@ function changeView(local) {
   dragImg = null;
   clearTrail();
   kbDown.clear();
-  $('saved-view').hidden = ui.inputOn;
+  $('saved-view').hidden = ui.inputOn || ui.inputReady === false || !!ui.mapCounts?.running;
   $('pred-line').classList.toggle('local', !ui.inputOn);
   $('pred-line').classList.toggle('saved', saved);
   $('b-wake').disabled = !ui.inputOn;
   $('sw-awake').disabled = !ui.inputOn;
 
-  $('sw-rf').disabled = !ui.inputOn;
   $('b-shot').disabled = saved;
   $('b-copy').disabled = saved;
   $('b-refresh').disabled = saved;
@@ -295,8 +303,12 @@ function changeView(local) {
   const frameTitle = $('m-frame').previousElementSibling;
   if (frameTitle) frameTitle.textContent = saved ? 'Last live frame' : 'Last frame';
   $('saved-view').textContent = saved ? 'Watch live' : 'Navigate cached UI';
-  $('saved-view').title = saved ? 'See the live screen with PC input off' : 'Navigate the cached UI with PC input off';
-  $('pred-text').textContent = saved ? 'Cached · Loading…' : ui.inputOn ? 'Live' : 'Live · PC input off';
+  if (!saved && ui.mapCounts && !hasCache(ui.mapCounts)) $('saved-view').textContent = 'Try local backup';
+  $('saved-view').title = saved ? 'Watch the live LCD in Safe mode' : 'Explore cached screens or load a local 950 backup in Safe mode';
+  $('pred-text').textContent = saved ? 'Cached · Loading…' : ui.inputOn ? 'Live' : 'Safe · Watch live';
+  if (!saved && !ui.inputOn && !hasCache(ui.mapCounts) && !ui.mapCounts?.running) {
+    $('pred-remap').hidden = false;
+  }
   showPredMark();
   setScreenOn(ui.screenOn);
   if (screenCanvas) {
@@ -329,7 +341,7 @@ function act(action) {
     if (saved && action.kind !== 'wake') browseSaved(action);
     return;
   }
-  post('/api/act', action).catch((e) => log('warn', e.message));
+  post('/api/act', { ...action, _epoch: ui.inputEpoch }).catch((e) => log('warn', e.message));
 }
 
 function setSetting(key, value) {
@@ -348,8 +360,6 @@ const KEYMAP = {
   'light-front-btn': ['Light 1', 148], 'light-back-btn': ['Light 2', 149], 'blind-btn': ['Plug 1', 202],
   plug: ['Plug 2', 203], ev28: ['Rocker up', 78], ev29: ['Rocker down', 74],
 };
-const LOCAL_KEYS = new Set([364, 102]);
-const MAYBE_LOCAL = new Set([74, 78, 148, 149, 202, 203]);
 const NOT_ON_950 = /^ev(1[6-9]|2[0-7])$/; // the number pad: the 950 has none
 
 let card = null, screenCanvas = null, trailCanvas = null, overlay = null, badge = null, mark = null;
@@ -391,6 +401,15 @@ async function buildCard() {
       if (ui.settings.body === 'flat') el.textContent = el.textContent.slice(0, i);
     }
   }
+  const wordmark = root.querySelector('.remote-wordmark');
+  if (wordmark) {
+    const logo = new Image();
+    logo.alt = 'ng·pc';
+    logo.src = 'ng-pc.png';
+    logo.height = 20;
+    logo.style.verticalAlign = 'middle';
+    wordmark.replaceChildren(logo);
+  }
   const st = document.createElement('style');
   st.textContent = `
     .rm-wrap { min-height: 0 !important; background: transparent !important; }
@@ -407,16 +426,10 @@ async function buildCard() {
     .pc950 .badge.stale { color: #ffd27a; }
     .pc950.saved .badge { background: #ffca75; color: #191d25; font: 700 11px/1.4 'Segoe UI', sans-serif; }
     .pc950.saved .mark { box-shadow: inset 0 0 0 2px #ffca75; }
-    /* Every button keeps its normal look. A button that needs pointing out gets a glowing glyph:
-       green = acts on the remote itself, amber = acts on the remote only in Settings and Pairing. */
     .nope { cursor: not-allowed !important; }
     /* The card greys out what its demo can't use (home-control placeholders, DVR); here they all work. */
     .rb-placeholder, .rb:disabled { opacity: 1 !important; cursor: pointer !important; }
     #dvr-b { color: inherit !important; opacity: 1 !important; }
-    .local950 { color: #eafff2 !important; text-shadow: 0 0 4px #3cc27a, 0 0 9px #3cc27acc !important; }
-    .local950 svg { filter: drop-shadow(0 0 2px #3cc27a) drop-shadow(0 0 4px #3cc27a); }
-    .maybe950 { color: #fff3dc !important; text-shadow: 0 0 4px #f0a020, 0 0 9px #f0a020cc !important; }
-    .maybe950 svg { filter: drop-shadow(0 0 2px #f0a020) drop-shadow(0 0 4px #f0a020); }
     .pressed950 { filter: brightness(1.6) !important; }
     .pc950 .mark { position: absolute; inset: 0; pointer-events: none; }
     .pc950.glow.pred-map .mark { box-shadow: inset 0 0 0 2px #f0a020, inset 0 0 12px #f0a020aa; }
@@ -500,28 +513,13 @@ function markKeys() {
   if (!card || !card.shadowRoot) return;
   const rm = card.shadowRoot.querySelector('.rm');
   if (!rm) return;
-  for (const el of rm.querySelectorAll('.rfoff, .local950, .maybe950, .nope')) el.classList.remove('rfoff', 'local950', 'maybe950', 'nope');
   for (const el of rm.querySelectorAll('[data-ev-id], button')) {
     if (el.closest('.screen')) continue;
     const id = keyIdOf(el);
     if (id && NOT_ON_950.test(id)) { el.classList.add('nope'); el.title = 'Not on the 950'; continue; }
     const k = id && KEYMAP[id];
     if (!k) continue;
-    const [label, code] = k;
-    if (LOCAL_KEYS.has(code)) {
-      el.classList.add('local950'); el.title = `${label}: acts on the remote`;
-    } else if (MAYBE_LOCAL.has(code)) {
-      el.classList.add('maybe950');
-      el.title = `${label}: acts on the remote in Settings and Pairing` + (ui.rf ? '; otherwise goes to the Hub' : '; elsewhere it needs Hub keys on');
-    } else {
-      el.title = `${label}: goes to the Hub over RF` + (ui.rf ? '' : ' (turn Hub keys on)');
-      if (!ui.rf && !(el instanceof SVGElement) && !el.parentElement.closest('.rfoff')) el.classList.add('rfoff');
-    }
-  }
-  // The D-pad, volume and channel rockers are drawn in one SVG that also holds
-  // the Activities and Devices faces: dim its parts, not the whole cluster.
-  if (!ui.rf) {
-    for (const el of rm.querySelectorAll('.navigation .nav-rocker, .navigation .diamond, .navigation .okc, .navigation .nav-labels, .navigation .nav-face-bl, .navigation .nav-face-br')) el.classList.add('rfoff');
+    el.title = k[0];
   }
 }
 
@@ -579,10 +577,6 @@ function attachKeys(root) {
 }
 
 function sendKey([label, code], ms) {
-  if (ui.inputOn && !LOCAL_KEYS.has(code) && !MAYBE_LOCAL.has(code) && !ui.rf) {
-    addGesture({ n: '–', what: 'key', where: `${label} (${code})`, ms, status: 'refused', detail: 'Hub keys off' });
-    return;
-  }
   act({ kind: 'key', code, ms, label });
 }
 
@@ -1013,7 +1007,7 @@ function showLoad() {
 function setScreenOn(on) {
   ui.screenOn = on;
   if (overlay) {
-    overlay.textContent = ui.inputOn ? 'Screen off. Click to wake.' : 'Live screen off. PC input off.';
+    overlay.textContent = ui.inputOn ? 'Screen off. Click to wake.' : 'Safe · Live screen off.';
   }
   const wrap = screenCanvas && screenCanvas.parentElement;
   if (wrap) {
@@ -1125,7 +1119,7 @@ function showState(st) {
   ui.state = st;
   setScreenOn(!!st.screen_on);
   if (saved) {
-    $('m-screen-sub').textContent = 'PC input off';
+    $('m-screen-sub').textContent = 'Safe · Cached';
     $('view-now').textContent = '';
     return;
   }
@@ -1149,14 +1143,17 @@ function applySettings(s) {
     if (bodyChanged || !card) buildCard();
     showPredMark();
   }
-  if ('rf' in s) { ui.rf = s.rf; pressed('sw-rf', ui.rf); markKeys(); }
+  if (s.input_epoch < ui.inputEpoch) return;
   if ('keep_awake' in s) { ui.keepAwake = s.keep_awake; pressed('sw-awake', ui.keepAwake); }
   if ('input_on' in s) {
-    const changed = !ui.inputReady || ui.inputOn !== s.input_on;
+    const changed = !ui.inputReady || ui.inputOn !== s.input_on || ui.inputEpoch !== s.input_epoch;
+    ui.inputEpoch = s.input_epoch;
     ui.inputReady = true;
     ui.inputOn = s.input_on;
     pressed('sw-input', ui.inputOn);
-    if (changed) changeView(!ui.inputOn);
+    $('input-mode').textContent = ui.inputOn ? 'Active' : 'Safe';
+    $('sw-input').disabled = ui.switching || !!ui.mapCounts?.running;
+    if (changed) changeView(!ui.inputOn && hasCache(ui.mapCounts));
   }
 }
 
@@ -1191,8 +1188,10 @@ function connectEvents() {
       if (s.hello?.ui_md5) ui.uiMd5 = s.hello.ui_md5;
       markGo();
     }
-    applySettings({ settings: s.settings, rf: s.rf, keep_awake: s.keep_awake, input_on: s.input_on });
-    ui.mapCounts = s.map; showPredMark();
+    ui.mapCounts = s.map;
+    ui.inputEpoch = s.input_epoch;
+    applySettings({ settings: s.settings, keep_awake: s.keep_awake, input_on: s.input_on, input_epoch: s.input_epoch });
+    showPredMark();
     ui.loadApps = s.pc_load || []; ui.irq = s.irq_s; ui.irqHigh = s.irq_high; showLoad();
     showStatus(s.status, '');
     refreshBackups();
@@ -1214,15 +1213,22 @@ function connectEvents() {
   es.addEventListener('receipt', (e) => { const r = JSON.parse(e.data); addGesture(r); goReceipt(r); });
   es.addEventListener('predict', (e) => onPredict(JSON.parse(e.data)));
   es.addEventListener('predict_end', (e) => onPredictEnd(JSON.parse(e.data)));
-  es.addEventListener('map', (e) => { ui.mapCounts = JSON.parse(e.data); mapEvent(ui.mapCounts);
+  es.addEventListener('map', (e) => {
+    const hadCache = hasCache(ui.mapCounts);
+    const wasRunning = ui.mapCounts?.running;
+    ui.mapCounts = JSON.parse(e.data);
+    mapEvent(ui.mapCounts);
+    $('sw-input').disabled = ui.switching || !ui.inputReady || ui.mapCounts.running;
+    if (!ui.inputOn && ui.inputReady && (hadCache !== hasCache(ui.mapCounts) || wasRunning !== ui.mapCounts.running)) {
+      changeView(hasCache(ui.mapCounts));
+    }
     if (ui.mapCounts.offline?.stale && saved && !ui.mapCounts.running) $('pred-text').textContent = 'Cached · ' + ui.mapCounts.offline.stale;
   });
   es.addEventListener('map_progress', (e) => {
     const p = JSON.parse(e.data);
     mapProgress(p);
     if (p.offline && !p.running && !ui.inputOn) {
-      if (!p.stopped) changeView(true);
-      else $('pred-text').textContent = (saved ? 'Cached · ' : 'Live · ') + p.message;
+      if (p.stopped) $('pred-text').textContent = (saved ? 'Cached · ' : 'Live · ') + p.message;
     }
   });
   es.addEventListener('backups', (e) => backupsEvent(JSON.parse(e.data)));
@@ -1258,35 +1264,30 @@ $('sw-input').onclick = async () => {
   const button = $('sw-input');
   if (button.disabled) return;
   button.disabled = true;
-  // Fence a pending wheel or held key immediately, before the settings echo.
   const enable = !ui.inputOn;
-  if (!enable) {
-    ui.inputOn = false;
-    ui.inputReady = false;
-    // Cancel any input in progress without switching to watch mode first.
-    modeRevision++;
-    clearTimeout(wheelTimer);
-    kbDown.clear();
-    $('pred-text').textContent = 'Turning PC input off…';
-  }
+  ui.switching = true;
+  ui.inputReady = false;
+  ui.inputOn = false;
+  changeView(false);
+  $('pred-text').textContent = enable ? 'Switching to Active…' : 'Switching to Safe…';
   try {
-    // Enabling always resumes live. A late saved lookup never goes to /api/act.
-    await post('/api/settings', { input_on: enable });
-    // The settings event can arrive before or after the HTTP acknowledgement.
-    if (!ui.inputReady || ui.inputOn !== enable) applySettings({ input_on: enable });
+    const result = await post('/api/settings', { input_on: enable });
+    applySettings(result);
   } catch (e) {
     log('error', e.message);
     try {
-      applySettings({ input_on: (await get('/api/snapshot')).input_on });
+      applySettings(await get('/api/snapshot'));
     } catch {
+      ui.inputOn = false;
+      $('input-mode').textContent = 'Unknown';
       changeView(false);
       $('pred-text').textContent = 'Input change unconfirmed. Watch only.';
     }
   } finally {
-    button.disabled = false;
+    ui.switching = false;
+    button.disabled = !!ui.mapCounts?.running;
   }
 };
-$('sw-rf').onclick = () => setSetting('rf', !ui.rf);
 $('sw-awake').onclick = () => setSetting('keep_awake', !ui.keepAwake);
 $('b-wake').onclick = () => act({ kind: 'wake' });
 $('b-reconnect').onclick = () => post('/api/reconnect').catch((e) => log('error', e.message));
@@ -1602,8 +1603,8 @@ function resizeHistory(box, label, container = box) {
     e.stopPropagation();   // Keep arrow presses out of the 950 keyboard handler.
   });
 }
-resizeHistory($('gesture-panel'), 'Gestures');
-resizeHistory($('log-panel'), 'Log');
+resizeHistory($('gesture-panel'), 'Gesture log');
+resizeHistory($('log-panel'), 'System log');
 const mapPanel = $('map-sec');
 const pageList = mapPanel.querySelector('.sec-body');
 pageList.id = 'map-table';

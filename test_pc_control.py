@@ -70,8 +70,8 @@ class Lzo(unittest.TestCase):
 
 class Commands(unittest.TestCase):
     def test_tap_and_path(self):
-        self.assertEqual(pc.canonical({"kind": "tap", "x": 100, "y": 105, "ms": 84}, False), ("tap 100 105 84", False))
-        cmd, _ = pc.canonical({"kind": "path", "points": [[120, 245], [120, 115, 400], [120, 115, 150]]}, False)
+        self.assertEqual(pc.canonical({"kind": "tap", "x": 100, "y": 105, "ms": 84}), ("tap 100 105 84", False))
+        cmd, _ = pc.canonical({"kind": "path", "points": [[120, 245], [120, 115, 400], [120, 115, 150]]})
         self.assertEqual(cmd, "path 120 245 120 115 400 120 115 150")
 
     def test_limits(self):
@@ -89,17 +89,17 @@ class Commands(unittest.TestCase):
         ]
         for action in bad:
             with self.assertRaises((ValueError, TypeError), msg=action):
-                pc.canonical(action, True)
+                pc.canonical(action)
 
-    def test_rf_guard(self):
-        with self.assertRaises(PermissionError):
-            pc.canonical({"kind": "key", "code": 116}, False)
-        self.assertEqual(pc.canonical({"kind": "key", "code": 116, "ms": 60}, True), ("key 116 60", True))
-        self.assertEqual(pc.canonical({"kind": "key", "code": 364}, False), ("key 364 60", False))
+    def test_only_hardware_keys_use_rf(self):
+        for code in pc.KEYS.values():
+            self.assertEqual(pc.canonical({"kind": "key", "code": code}), (f"key {code} 60", True))
+        self.assertFalse(pc.canonical({"kind": "wake"})[1])
+        self.assertFalse(pc.canonical({"kind": "path", "points": [[0, 0], [1, 1, 80]]})[1])
 
     def test_go(self):
-        self.assertEqual(pc.canonical({"kind": "go", "dest": "graphic-themes"}, False), ("go 15", False))
-        self.assertEqual(pc.canonical({"kind": "go", "dest": "device", "index": 3}, False), ("go 21 3", False))
+        self.assertEqual(pc.canonical({"kind": "go", "dest": "graphic-themes"}), ("go 15", False))
+        self.assertEqual(pc.canonical({"kind": "go", "dest": "device", "index": 3}), ("go 21 3", False))
 
 
 class Frames(unittest.TestCase):

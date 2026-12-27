@@ -14,6 +14,11 @@ class LCD(unittest.TestCase):
     def setUp(self):
         self.m=sm.ScreenMap(':memory:')
         self.addCleanup(self.m.close)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        settings = patch.object(pc, "SETTINGS_FILE", Path(tmp.name) / "settings.json")
+        settings.start()
+        self.addCleanup(settings.stop)
         self.c=c=pc.Controller(lambda: self.fail('unexpected channel'),pc.Bus(),self.m)
         c.log=Mock()
         c.theme='test'
@@ -22,8 +27,6 @@ class LCD(unittest.TestCase):
         c.state=dict(view='devices',list_offset=0,screen_on=True,settled=True,busy=False,touch_enabled=True,menu=False,selected_device=2)
         c.state_at=pc.time.monotonic()
         c.ui_call=Mock(side_effect=AssertionError('unexpected helper call'))
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
         c.settings['backup_root'] = tmp.name
         self.key=c.pkey(c.state)
         self.frame=bytes(sm.FRAME_BYTES)
@@ -111,6 +114,7 @@ class LCD(unittest.TestCase):
         c.profile.forget()
         self.m.forget()
         self.assertIsNone(c.browse("", {}))
+        self.assertFalse(c.snapshot()["map"]["offline"]["ready"])
         c.readonly_source.assert_not_called()
         c.ui_call.assert_not_called()
         self.assertTrue(c.actions.empty())
@@ -209,20 +213,58 @@ class LCD(unittest.TestCase):
             self.m.learn_move(self.key,sm.action_sig(a),other)
             self.assertEqual(c.browse(self.key,a)[0],other)
         self.assertEqual(c.browse(other,dict(kind='go',dest='display'))[0],other)
-        self.assertFalse(c.rf)
+        self.assertFalse(c.input_on)
         self.assertTrue(c.actions.empty())
         c.ui_call.assert_not_called()
 
+    def test_mode_memory_and_empty_cache(self):
+        c = self.c
+        self.m.forget()
+        self.assertFalse(c.input_on)
+        self.assertIsNone(c.browse("", {}))
+        empty = c.snapshot()
+        self.assertFalse(empty["input_on"])
+        self.assertEqual(empty["map"]["pages"], 0)
+        self.assertIsNone(empty["map"]["offline"])
+        self.assertFalse(c.keep_awake)
+        with self.assertRaises(PermissionError):
+            c.submit(self.wheel)
+        for active in (True, False):
+            c.set_input(active)
+            restarted = pc.Controller(lambda: self.fail("unexpected channel"), pc.Bus(), self.m)
+            self.assertIs(restarted.input_on, active)
+        pc.SETTINGS_FILE.write_text('{"input_on":"false"}')
+        self.assertFalse(pc.Controller(None, pc.Bus()).input_on)
+
+    def test_active_dispatch(self):
+        c = self.c
+        c.set_input(True)
+        c.ui_call.side_effect = None
+        c.ui_call.return_value = ([], 1, 1)
+        c.start_prediction = Mock()
+        for code in (pc.KEYS["power"], pc.KEYS["volup"], pc.KEYS["up"]):
+            c.perform(dict(kind="key", code=code))
+            self.assertEqual(c.ui_call.call_args.args[0], f"pcc_do --rf key {code} 60")
+        c.state_at = pc.time.monotonic()
+        c.perform(self.wheel)
+        self.assertTrue(c.ui_call.call_args.args[0].startswith("pcc_do path "))
+
     def test_input_fence(self):
         c=self.c
+        c.set_input(True)
+        previous = c.input_epoch
         c.submit(self.wheel)
+        c.submit(dict(kind="key", code=116))
         with self.assertRaises(PermissionError): c.submit(dict(kind='map'))
         c.set_input(False)
         for a in [dict(kind='map'),dict(kind='wake'),dict(kind='go',dest='devices'),self.wheel]:
             with self.assertRaises(PermissionError): c.submit(a)
             c.perform(a)
         self.assertFalse(c.input_on)
+        self.assertTrue(c.actions.empty())
         c.set_input(True)
+        with self.assertRaises(PermissionError):
+            c.submit(dict(self.wheel, _epoch=previous))
         c.actions.put(None)
         c.input_loop()
         c.ui_call.assert_not_called()
@@ -232,6 +274,7 @@ class LCD(unittest.TestCase):
         del c.ui_call
         c.inp = Mock()
         c.inp.lock = pc.threading.Lock()
+        c.set_input(True)
         epoch = c.input_epoch
         c.set_input(False)
         c.set_input(True)
@@ -242,6 +285,7 @@ class LCD(unittest.TestCase):
     def test_worker(self):
         c=self.c
         c.state_at=0
+        c.set_input(True)
         def switch():
             c.set_input(False)
             return None
@@ -253,11 +297,12 @@ class LCD(unittest.TestCase):
         c = self.c
         c.profile = Mock(stamp=None, stale=None)
         c.profile.summary.return_value = {}
-        c.rf = c.keep_awake = True
+        c.set_input(True)
+        c.keep_awake = True
         prior = c.input_epoch
         checked = []
         def source():
-            checked.append((c.input_on, c.rf, c.keep_awake, c.map_running))
+            checked.append((c.input_on, c.keep_awake, c.map_running))
             with self.assertRaises(PermissionError):
                 c.set_input(True)
             with self.assertRaises(PermissionError):
@@ -267,9 +312,10 @@ class LCD(unittest.TestCase):
         c.remap()
         self.assertTrue(c.remap_gate.acquire(timeout=3))
         c.remap_gate.release()
-        self.assertEqual(checked, [(False, False, False, True)])
+        self.assertEqual(checked, [(False, False, True)])
         self.assertFalse(c.input_on)
         self.assertFalse(c.map_running)
+        self.assertFalse(pc.Controller(None, pc.Bus()).input_on)
         self.assertGreater(c.input_epoch, prior)
         self.assertTrue(c.actions.empty())
         c.profile.commit.assert_not_called()

@@ -89,7 +89,6 @@ KEYS = {
     "rockerup": 78, "rockerdown": 74,
 }
 KEY_NAMES = {code: name for name, code in KEYS.items()}
-POSSIBLY_LOCAL = {102, 364, 74, 78, 148, 149, 202, 203}
 DESTINATIONS = dict(zip((
     "activities", "devices", "activity-commands", "numpad", "favorites", "gestures",
     "settings", "preferences", "display", "controls", "power", "system", "updates", "themes",
@@ -103,7 +102,7 @@ HELPER_VERSION = "remote-ui-automation-v1"
 MOVING_FRAME_INTERVAL = {"settled": None, "2fps": 0.5, "5fps": 0.2}
 IDLE_INTERVAL = {"2s": 2.0, "10s": 10.0, "off": None}
 PREDICT = ("off", "line", "glow")   # predicted screen: off, console line only, line plus glow round the screen
-DEFAULT_SETTINGS = {"body": "gloss", "buttons": "shaded", "moving": "2fps", "idle": "2s", "github": "1m", "predict": "line", "trail": "on",
+DEFAULT_SETTINGS = {"input_on": False, "body": "gloss", "buttons": "shaded", "moving": "2fps", "idle": "2s", "github": "1m", "predict": "line", "trail": "on",
                     "hub_address": "", "backup_root": "", "github_user": "", "backup_hub": "daily", "backup_950": "weekly+changes", "backup_950_size": "most",
                     # Setup: the key file the user picked ("" = find Harmony-NG's), whether the welcome
                     # setup has been seen, the steps left for later (comma list), and whether ng-pc may
@@ -286,7 +285,7 @@ def numeric(value, low, high, what):
     return value
 
 
-def canonical(action, rf_enabled):
+def canonical(action):
     """Turn a window action into one helper command line, or raise ValueError."""
     kind = action.get("kind")
     if kind == "tap":
@@ -317,9 +316,7 @@ def canonical(action, rf_enabled):
         if code not in KEY_NAMES:
             raise ValueError(f"key {code} is not on the 950")
         ms = numeric(action.get("ms", 60), 20, MAX_MS, "ms")
-        if code not in POSSIBLY_LOCAL and not rf_enabled:
-            raise PermissionError(f"{KEY_NAMES[code]} goes to the Hub over RF: turn Hub keys on to send it")
-        return f"key {code} {ms}", rf_enabled
+        return f"key {code} {ms}", True
     if kind == "go":
         dest = action.get("dest")
         if dest not in DESTINATIONS:
@@ -706,10 +703,10 @@ class Controller:
         self.settings = dict(DEFAULT_SETTINGS)
         try:
             saved = json.loads(SETTINGS_FILE.read_text("utf-8"))
-            self.settings.update({k: v for k, v in saved.items() if k in DEFAULT_SETTINGS})
+            if isinstance(saved, dict):
+                self.settings.update({k: v for k, v in saved.items() if k in DEFAULT_SETTINGS})
         except (OSError, ValueError):
             pass
-        self.rf = False          # never persisted: every start begins with Hub keys off
         self.hostkey_changed = False   # the remote's host key differs from the recorded one (Setup offers to trust it)
         self.view_only = False         # connected, but no automation service or helper: the screen only
         self.helper_busy = False       # Setup is installing the helper
@@ -719,7 +716,8 @@ class Controller:
         self.command_preview = None
         self.preview_art = {}
         self.input_epoch = 0
-        self.input_on = True
+        self.input_on = self.settings["input_on"] is True
+        self.settings["input_on"] = self.input_on
         self.visible = True
         self.connected = False
         self.hello = {}
@@ -782,12 +780,12 @@ class Controller:
         self.bus.publish("status", {"status": status, "detail": detail, "hello": self.hello})
 
     def snapshot(self):
-        return {"status": self.status, "hello": self.hello, "settings": self.settings, "rf": self.rf,
+        return {"status": self.status, "hello": self.hello, "settings": self.settings,
                 "default_shots_dir": str(SHOTS),
-                "keep_awake": self.keep_awake, "input_on": self.input_on, "state": self.state,
+                "keep_awake": self.keep_awake, "input_on": self.input_on, "input_epoch": self.input_epoch, "state": self.state,
                 "frame": dict(self.frame_meta, seq=self.frame_seq) if self.frame else None,
                 "map": {k: v for k, v in self.map_status().items() if k != "pages_list"} if self.map else None,
-                "pc_load": watch_load.last, "irq_s": self.irq_s, "irq_high": self.irq_high >= 2, "destinations": list(DESTINATIONS), "keys": KEYS, "possibly_local": sorted(POSSIBLY_LOCAL)}
+                "pc_load": watch_load.last, "irq_s": self.irq_s, "irq_high": self.irq_high >= 2, "destinations": list(DESTINATIONS), "keys": KEYS}
 
     def save_settings(self):
         try:
@@ -1193,18 +1191,35 @@ class Controller:
 
     # ---------------- input
     def set_input(self, enabled):
+        if type(enabled) is not bool:
+            raise ValueError("input_on must be a boolean")
         with self.input_gate:
-            if enabled == self.input_on:
-                return
-            if enabled and self.map_running:
-                raise PermissionError("Wait for Remap to finish before enabling PC input.")
-            self.input_on = enabled
-            self.input_epoch += 1
-            self.command_preview = None
-            self.preview_art.clear()
-            if not enabled:
-                self.rf = self.keep_awake = False
-                self.settled_evt.set()
+            self._set_input_locked(enabled)
+
+    def _set_input_locked(self, enabled):
+        if enabled and self.map_running:
+            raise PermissionError("Wait for Remap to finish before selecting Active.")
+        if enabled == self.input_on and not self.map_running:
+            return
+        self.input_on = enabled
+        self.input_epoch += 1
+        self.command_preview = None
+        self.preview_art.clear()
+        if not enabled:
+            self.keep_awake = False
+            self.settled_evt.set()
+        # Invalidate dequeued actions at the final write gate and free pending slots.
+        while True:
+            try:
+                pending = self.actions.get_nowait()
+            except queue.Empty:
+                break
+            if pending is None:
+                self.actions.put_nowait(None)
+                break
+        if self.settings["input_on"] != enabled:
+            self.settings["input_on"] = enabled
+            self.save_settings()
 
     def accepts_input(self, action):
         return self.input_on and not self.map_running and action.get("_epoch", self.input_epoch) == self.input_epoch
@@ -1212,7 +1227,7 @@ class Controller:
     def browse(self, src, action):
         """The saved LCD has no input channel, including when a request arrives late."""
         if self.input_on or not self.map:
-            raise PermissionError("Saved pages require PC input off.")
+            raise PermissionError("Saved pages require Safe mode.")
         # A clean install can render a local backup before learning any pages.
         if self.profile and not self.profile.stamp and not src and not action:
             with self.remap_gate:
@@ -1226,14 +1241,14 @@ class Controller:
             with self.profile.lock:
                 with self.input_gate:
                     if self.input_on:
-                        raise PermissionError("Switch PC input off to browse.")
+                        raise PermissionError("Choose Safe to browse.")
                 return self.profile.render(action)
         if not isinstance(action, dict):
             raise ValueError("Expected a saved move")
         if action:
             if action.get("kind") not in ("path", "go", "key", "tap"):
                 return None
-            canonical(action, True)  # validate only, including stored keys with no RF dispatch
+            canonical(action)  # validate only, including stored keys with no RF dispatch
         theme = self.theme or "theme"
         if not src and not action:
             key = self.pkey(self.state)
@@ -1298,15 +1313,17 @@ class Controller:
                  "icons": command_icons(labels)})
 
     def submit(self, action):
-        if isinstance(action, dict) and action.get("kind") == "map":
+        if not isinstance(action, dict):
+            raise ValueError("Expected a remote action.")
+        if action.get("kind") == "map":
             raise PermissionError("Mapping never enters the live action queue.")
-        epoch = self.input_epoch
-        if not self.input_on or self.map_running:
-            raise PermissionError("PC input is off. Saved pages are local.")
-        try:
-            self.actions.put_nowait(dict(action, _epoch=epoch))
-        except queue.Full:
-            raise PermissionError("too many actions queued; wait for the remote to catch up")
+        with self.input_gate:
+            if not self.accepts_input(action):
+                raise PermissionError("Remote input is Safe or the mode has changed.")
+            try:
+                self.actions.put_nowait(dict(action, _epoch=self.input_epoch))
+            except queue.Full:
+                raise PermissionError("too many actions queued; wait for the remote to catch up")
 
     def input_loop(self):
         while not self.stop.is_set():
@@ -1567,13 +1584,9 @@ class Controller:
         try:
             with self.input_gate:
                 self.map_running = True
-                self.input_on = self.keep_awake = self.rf = False
-                self.input_epoch += 1
-                self.command_preview = None
-                self.preview_art.clear()
-                self.settled_evt.set()
+                self._set_input_locked(False)
                 self.map_stop.clear()
-            self.bus.publish("settings",dict(input_on=False,keep_awake=False,rf=False))
+            self.bus.publish("settings", dict(input_on=False, keep_awake=False, input_epoch=self.input_epoch))
             self.publish_map()
             threading.Thread(target=self.map_ui, name="remap-local", daemon=True).start()
         except Exception:
@@ -1707,11 +1720,7 @@ class Controller:
         if not self.connected or self.status != "online":
             self.receipt(action, "refused", "not connected", None, None)
             return
-        try:
-            cmd, rf = canonical(action, self.rf)
-        except PermissionError as exc:
-            self.receipt(action, "refused", str(exc), None, None)
-            return
+        cmd, rf = canonical(action)
         # A touch acts only on a screen the window has confirmed. If the
         # remote may have blanked since we last looked, look first; if it is
         # off, wake it instead of touching blind.
@@ -2041,15 +2050,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(202, {"queued": True})
             if path == "/api/settings":
                 for k, v in body.items():
-                    if k in ("rf","keep_awake") and v and not ctl.input_on:
-                        raise PermissionError("PC input is off.")
-                    if k == "rf":
-                        ctl.rf = bool(v)
-                        ctl.log("warn" if ctl.rf else "info", f"Hub keys {'ON: keys that go to the Hub will be sent' if ctl.rf else 'off'}")
-                    elif k == "keep_awake":
-                        ctl.keep_awake = bool(v)
+                    if k == "keep_awake":
+                        with ctl.input_gate:
+                            if v and not ctl.input_on:
+                                raise PermissionError("Keep awake requires Active mode.")
+                            ctl.keep_awake = bool(v)
                     elif k == "input_on":
-                        ctl.set_input(bool(v))
+                        ctl.set_input(v)
                     elif k == "visible":
                         ctl.visible = bool(v)
                         if ctl.visible:
@@ -2103,9 +2110,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             self.gh.check_now()
                     else:
                         raise ValueError(f"unknown setting {k}")
-                ctl.bus.publish("settings", {"settings": ctl.settings, "rf": ctl.rf, "keep_awake": ctl.keep_awake,
-                                             "input_on": ctl.input_on})
-                return self._send(200, {"ok": True})
+                ctl.bus.publish("settings", {"settings": ctl.settings, "keep_awake": ctl.keep_awake,
+                                             "input_on": ctl.input_on, "input_epoch": ctl.input_epoch})
+                return self._send(200, {"ok": True, "input_on": ctl.input_on, "input_epoch": ctl.input_epoch})
             if path == "/api/shot/open":
                 folder = Path(ctl.settings["shots_dir"] or SHOTS)
                 try:
@@ -2398,7 +2405,10 @@ def make_shortcut():
 def main(argv=None):
     ap = argparse.ArgumentParser(description="ng-pc")
     ap.add_argument("--port", type=int, default=8950)
-    ap.add_argument("--sim", action="store_true", help="use a simulated 950 (sim950.py)")
+    if (HERE / "sim950.py").is_file():
+        ap.add_argument("--sim", action="store_true", help="use a simulated 950 (sim950.py)")
+    else:
+        ap.set_defaults(sim=False)
     ap.add_argument("--no-window", action="store_true", help="don't open a window; print the URL")
     ap.add_argument("--keep-running", action="store_true", help="keep running after the window closes")
     ap.add_argument("--no-github", action="store_true", help="don't watch GitHub")
@@ -2431,7 +2441,6 @@ def main(argv=None):
     ctl = Controller(argv_factory, bus, screens)
     if not args.sim:
         ctl.profile = offline_map.SavedProfile(HERE / ".local-950")
-        ctl.set_input(False)
     if args.sim:
         ctl.pc_ip = None
     token_path = HERE / ("hub-token-sim.bin" if args.sim else "hub-token.bin")

@@ -40,8 +40,7 @@
     <div class="panel" id="remote-controls">
       <h3 data-key="Control">Remote controls <span id="view-now"></span></h3>
       <div class="btns">
-        <button class="btn" id="sw-input" aria-description="Turn off to navigate the cached UI locally. Watch live keeps PC input off. Turn on to return to live control." aria-pressed="false">PC input <i class="sw"></i></button>
-        <button class="btn" id="sw-rf" aria-description="Let PC key presses control devices through the Hub. Off at startup. The RF switch below controls the Hub itself." aria-pressed="false">Hub keys <i class="sw"></i></button>
+        <button class="btn" id="sw-input" aria-label="Remote input" aria-description="Safe keeps gestures local. Active sends touches and keys to the 950 and can control devices. Your choice is saved." aria-pressed="false" disabled>Remote input <span id="input-mode">Safe</span> <i class="sw"></i></button>
         <button class="btn" id="sw-awake" aria-description="Wake the remote after 10 seconds of inactivity to keep its screen on." aria-pressed="false">Keep awake <i class="sw"></i></button>
         <button class="btn" id="b-wake" aria-description="Wake the remote once. It can go back to sleep as usual.">Wake</button>
         <button class="btn" id="b-reconnect" aria-description="Restart the USB connection to the remote.">Reconnect</button>
@@ -50,7 +49,7 @@
       <div id="controls-keys" popover aria-label="Mouse and keyboard shortcuts">
         <h4>Mouse and keyboard</h4>
         <p>Click to tap. Hold for a long press. Drag or flick to swipe, or use the wheel to scroll.</p>
-        <p>On the Remote tab: <kbd>A</kbd> Activities, <kbd>D</kbd> Devices, <kbd>W</kbd> wake; with Hub keys on, arrows = D-pad, <kbd>Enter</kbd> OK, <kbd>Esc</kbd> Exit, <kbd>M</kbd> Menu.</p>
+        <p>On the Remote tab: <kbd>A</kbd> Activities, <kbd>D</kbd> Devices, <kbd>W</kbd> wake; arrows = D-pad, <kbd>Enter</kbd> OK, <kbd>Esc</kbd> Exit, <kbd>M</kbd> Menu.</p>
         <button class="link" popovertarget="controls-keys" popovertargetaction="hide">Close</button>
       </div>
 
@@ -97,7 +96,7 @@
     </div>
 
     <div class="panel sized" id="gesture-panel">
-      <h3>Gestures <span>Latest 200 · newest first</span></h3>
+      <h3>Gesture log <span>Latest 200 · newest first</span></h3>
       <div class="scroll-table" id="gestures-box">
       <table>
         <thead><tr><th>#</th><th>what</th><th>where</th><th>ms</th><th>ack</th><th>view after</th><th>receipt</th></tr></thead>
@@ -107,14 +106,14 @@
     </div>
 
     <div class="panel sized" id="log-panel">
-      <h3>Log <span><button class="link" id="b-uilog">Show remote_ui log</button> · <button class="link" id="b-clear">Clear</button></span></h3>
+      <h3>System log <span><button class="link" id="b-uilog">Show remote_ui log</button> · <button class="link" id="b-clear">Clear</button></span></h3>
       <div class="log" id="log"></div>
     </div>
 
     <details class="sec" id="map-sec">
       <summary>Screen settings <b id="map-sum"></b></summary>
-      <div class="sec-head btns"><button class="btn primary" id="map-run" title="Lock PC input off, read changed display files from the 950 and rebuild the local UI cache.">Remap</button><button class="btn" id="map-forget">Forget the map</button>
-        <span class="hint">Remap locks PC input off. It reads the 950 over USB and simulates navigation locally. You can navigate the cached UI while disconnected.</span></div>
+      <div class="sec-head btns"><button class="btn primary" id="map-run" title="Switch to Safe, read changed display files from the 950 and rebuild the local UI cache.">Remap</button><button class="btn" id="map-forget">Forget the map</button>
+        <span class="hint">Remap switches to Safe and stays there. It reads the 950 over USB and simulates navigation locally. You can navigate the cached UI while disconnected.</span></div>
       <div class="sec-body scroll-table">
         <table><thead><tr><th>page</th><th>stored</th><th></th></tr></thead><tbody id="map-pages"></tbody></table>
       </div>
