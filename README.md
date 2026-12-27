@@ -22,11 +22,19 @@ To explore your own menus offline, see [Cached navigation and Remap](docs/user-g
 
 ## Feature List
 
-<details>
-<summary><strong>Click to expand all features</strong></summary>
+| Feature | What it does |
+| --- | --- |
+| **Live Screen Mirroring & Safe Input** | Choose **Safe** for local navigation or view-only mirroring and **Active** for live control. (see details below) |
+| **Cached Navigation & Remap** | Explore mapped menus offline without sending commands or starting Activities. (see details below) |
+| **Built-in 950 Simulator** | Test controls and backups from a source checkout without a physical remote. (see details below) |
+| **The GitHub Tab** | Follow Harmony-NG pull requests, reviews, hardware tests and releases alongside the remote. (see details below) |
+| **Automated Hub & 950 Backups** | Save Hub settings and 950 files on your PC automatically or on demand. (see details below) |
+| **Setup, USB Auto-Connect & Hub Discovery** | Check your setup, connect the 950 over USB and find Harmony-NG Hubs on your network. (see details below) |
 
 <details>
-<summary><strong>Live Screen Mirroring &amp; Safe Input</strong></summary>
+<summary><strong>View Live Screen Mirroring & Safe Input details</strong></summary>
+
+ng·pc mirrors the 950’s LCD live over USB. It reads the displayed framebuffer without changing the picture, waking the screen or taking control of the remote. The live status bar shows the connection state and, when available, the `remote_ui` process ID (PID) and automation helper version.
 
 Use **Remote input** to switch modes. ng·pc remembers the selection across restarts.
 
@@ -36,21 +44,46 @@ Use **Remote input** to switch modes. ng·pc remembers the selection across rest
 </details>
 
 <details>
-<summary><strong>Cached Navigation &amp; Remap</strong></summary>
+<summary><strong>View Cached Navigation & Remap details</strong></summary>
 
-Connect the 950 by USB and choose **Remap** under **Screen settings**. Remap switches to **Safe** and stays there after it reads the remote’s configuration. Once the map is ready, unplug the remote and explore the cached menus offline without sending device commands or starting Activities.
+1. Let the 950 sync with the Hub, then connect it by USB. On **Remote**, open **Screen settings** and choose **Remap**.
+2. Remap switches to **Safe** and stays there while ng·pc reads the remote’s configuration and changed display files over USB. Wait for the **CACHED** badge before unplugging the remote.
+3. Explore the mapped screens and menus offline. Taps, swipes and key presses stay on the PC, so they can’t send device commands or start Activities. If a page is missing, reconnect the 950 and run **Remap** after syncing.
+
+In **Safe**, choose **Watch live** to see the connected remote or **Navigate cached UI** to return to the map.
+
+**Verify page predictions.** With ng·pc running and the map ready, run `py -3.13 tools/tour_every_page.py <token> <number of devices>` from the checkout. Use the window URL’s `t=` value for the token. The tour navigates the running session using page jumps, swipes and the Activities and Devices keys. It reports each prediction, whether it matched the actual screen and how long the move took.
 
 </details>
 
 <details>
-<summary><strong>The GitHub Tab</strong></summary>
+<summary><strong>View Built-in 950 Simulator details</strong></summary>
 
-Track [Harmony-NG](https://github.com/Harmony-NG/harmony-ng) pull requests, checks, reviews and releases. Select **Check now** to refresh. Sign in to comment or review on GitHub. See [GitHub pane controls](docs/user-guide.md#github-pane-controls) to move the page beside the remote or into a separate window.
+From a source checkout, run `py -3.13 pc_control.py --sim`. ng·pc starts `sim950.py` as a virtual 950 so you can explore the interface, try the controls and test backup workflows without physical hardware.
+
+The simulator uses `settings-sim.json` for configuration and saves backups in `sim-backups` beside the app by default. Keep the default folder to try creating and deleting test backups separately from your real backups.
+
+The Windows installer omits this development tool.
 
 </details>
 
 <details>
-<summary><strong>Automated Hub &amp; 950 Backups</strong></summary>
+<summary><strong>View The GitHub Tab details</strong></summary>
+
+Follow [Harmony-NG](https://github.com/Harmony-NG/harmony-ng) development inside ng·pc. Choose **Every 1 min**, **5 min** or **Off** for automatic checks. Anonymous checks run at most every 10 minutes. Select **Check now** to refresh at any time and enable **Desktop alerts** if you’d like notifications.
+
+- **For you** shows your open upstream pull requests (PRs), how many are waiting on you or waiting on review or merge, drafts and merges in the past 7 and 30 days. It also shows the median wait for a first review and median time to merge.
+- Unread alerts in **For you** flag label changes such as `+needs main merge`, new conflicts with `main` on your PRs and new releases. Open an alert to follow it or choose **Mark all read** to clear the unread list.
+- **Timeline** shows recent events. **Triage** groups PRs by what needs to happen next. Look for badges such as **CI passing**, **950 remote** and **needs Hub test**, plus counts of changed files, additions and deletions.
+- **Overlaps** links open PRs that change the same code files. Follow the PR links to compare changes. The **shares code with** line on a PR lists the related PR numbers.
+- **Release** lists PRs merged since the latest release and lets you copy draft release notes. **Hardware tests** lets you record test results and copy a report for a PR. **Issues** lists open issues.
+
+**Browse GitHub alongside the remote.** Choose **Links open here** to use the built-in GitHub pane. GitHub runs in a separate WebView2 view, isolated from the ng·pc interface. Sign in there to comment or review. Use **+ Add repo** to add repository tabs, **Dock right** to keep GitHub beside the remote or **Detach** to move it into a separate window. Choose **Return to tab** to bring it back. **Open in browser** opens the current page externally. Choose **In your browser** for future links.
+
+</details>
+
+<details>
+<summary><strong>View Automated Hub & 950 Backups details</strong></summary>
 
 The **Backups** tab saves the Hub's settings and the 950's files to a folder on this PC (`hub` and `950` inside it), without passwords. The folder is `Documents\Harmony-NG backups` unless you set another under *Folder*. Use the overview at the top of **Backups** for quick backups and recent results.
 
@@ -69,11 +102,11 @@ The **Backups** tab saves the Hub's settings and the 950's files to a folder on 
 </details>
 
 <details>
-<summary><strong>Zero-Config USB Auto-Connect &amp; Hub Discovery</strong></summary>
+<summary><strong>View Setup, USB Auto-Connect & Hub Discovery details</strong></summary>
 
-Plug in the 950. ng·pc connects automatically when Windows assigns `192.168.2.2` to the USB adapter. It also discovers Harmony-NG Hubs on your local network via mDNS.
-
-</details>
+- **Setup** guides you through read-only checks for the Harmony-NG owner key, the remote’s SSH host fingerprint and firmware automation support. If the fingerprint changes, verify which remote is connected before accepting the new key. Firmware without the automation service supports view-only mirroring.
+- **USB auto-connect** works even if you open ng·pc before plugging in the 950. ng·pc checks the PC’s local adapters twice a second until Windows assigns `192.168.2.2` to the USB adapter, then connects automatically.
+- **Hub discovery** finds Harmony-NG Hubs on your LAN via mDNS (`_harmony-ng._tcp`). Select your Hub in **Setup** or enter its address manually.
 
 </details>
 
