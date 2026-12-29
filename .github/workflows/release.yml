@@ -119,7 +119,7 @@ jobs:
           gh release create $env:TAG --verify-tag (Get-ChildItem dist/*).FullName --title "ng-pc $env:TAG" --notes @"
           Download and double-click **$env:INSTALLER_NAME**. It verifies the release ZIP before installing ng-pc for your Windows user.
 
-          The ngÂ·pc logo now sits at the top right above the handset screen, with a larger gold dot for readability.
+          The ng·pc logo now sits at the top right above the handset screen, with a larger gold dot for readability.
 
           Built on GitHub from this tag's source, with signed build provenance. To check it yourself:
           ``gh attestation verify ng-pc-$env:TAG.zip --repo $env:GITHUB_REPOSITORY``

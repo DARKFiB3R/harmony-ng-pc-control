@@ -125,7 +125,7 @@ def update_files(remote, entries, cache, cancel, progress):
         if cancel.is_set():
             raise RuntimeError('Remap cancelled')
         part = wanted[i:i+100]
-        progress(f'Reading changed display files Â· {i + len(part)} of {len(wanted)}')
+        progress(f'Reading changed display files · {i + len(part)} of {len(wanted)}')
         cmd = "cd /data && /data/busybox tar cf - " + ' '.join(map(shlex.quote, part))
         with tarfile.open(fileobj=io.BytesIO(remote(cmd, MAX_PROFILE)), mode='r:') as stream:
             for item in stream:
@@ -298,7 +298,7 @@ class SavedProfile:
     def rebuild(self, remote, cancel, progress, hub, theme, publish):
         cache = self.root/'icons'
         cache.mkdir(exist_ok=True, parents=True)
-        progress('Checking the 950â€™s files Â· read only')
+        progress('Checking the 950’s files · read only')
         entries = index(remote(INDEX, 4 << 20))
         stamp = {'files':entries,'hub':hub,'theme':theme,'engine':hashlib.sha256((RUNTIME/'sim950').read_bytes()).hexdigest()}
         current = self.stamp and all(self.stamp.get(k)==v for k,v in stamp.items())
