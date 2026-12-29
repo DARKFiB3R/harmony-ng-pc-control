@@ -18,7 +18,7 @@ Two modes are available:
 
 To explore your own menus offline, see [Cached navigation and Remap](docs/user-guide.md#cached-navigation-and-remap).
 
-<img width="880" alt="ng·pc Remote tab in Safe mode with cached commands" src="docs/screenshot.png?v=fec4e0b8" />
+<img width="880" alt="ng·pc Remote tab in Safe mode with cached commands" src="docs/screenshot.png?v=82955e80" />
 
 ## Feature List
 
