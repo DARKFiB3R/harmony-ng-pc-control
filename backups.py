@@ -296,24 +296,25 @@ def backup_remote(store, ssh_argv, size, kind, name="", info=None, stop=None):
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     proc = subprocess.Popen(list(ssh_argv) + [remote_command(size)], stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags)
-    try:
-        with gzip.open(part, "wb", compresslevel=6) as out:
-            while True:
-                if stop is not None and stop.is_set():
-                    raise RuntimeError("stopped")
-                chunk = proc.stdout.read(65536)
-                if not chunk:
-                    break
-                raw += len(chunk)
-                out.write(chunk)
-        rc = proc.wait(timeout=30)
-        err = proc.stderr.read().decode("utf-8", "replace").strip()
-        if rc != 0 or raw < 1024:
-            raise RuntimeError(f"the remote's tar failed (exit {rc}{': ' + err[:200] if err else ''})")
-    except BaseException:
-        proc.kill()
-        part.unlink(missing_ok=True)
-        raise
+    with proc:  # closes the stdout/stderr pipes and reaps ssh, also after a kill
+        try:
+            with gzip.open(part, "wb", compresslevel=6) as out:
+                while True:
+                    if stop is not None and stop.is_set():
+                        raise RuntimeError("stopped")
+                    chunk = proc.stdout.read(65536)
+                    if not chunk:
+                        break
+                    raw += len(chunk)
+                    out.write(chunk)
+            rc = proc.wait(timeout=30)
+            err = proc.stderr.read().decode("utf-8", "replace").strip()
+            if rc != 0 or raw < 1024:
+                raise RuntimeError(f"the remote's tar failed (exit {rc}{': ' + err[:200] if err else ''})")
+        except BaseException:
+            proc.kill()
+            part.unlink(missing_ok=True)
+            raise
     os.replace(part, path)
     meta = store.add("950", kind, safe_name(name), data_name, dict(info or {}, **{
         "when": time.time(), "size": size, "label": REMOTE_LABEL[size], "tar_bytes": raw,
