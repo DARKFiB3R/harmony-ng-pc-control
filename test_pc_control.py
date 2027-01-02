@@ -1,8 +1,10 @@
 """Tests for ng-pc's host side: py -3.13 -B test_pc_control.py"""
 
+import gzip
 import io
 import random
 import struct
+import time
 import unittest
 import zlib
 
@@ -54,6 +56,21 @@ class Lzo(unittest.TestCase):
         pipe = io.BytesIO(lzo1x.write_lzop(data) + b"\nP 0,320\n")
         self.assertEqual(lzo1x.read_lzop(pipe.read), data)
         self.assertEqual(pipe.read(), b"\nP 0,320\n")
+
+    def test_gzip_frame_leaves_following_text(self):
+        data = bytes(range(256)) * 600
+        pipe = pc.Pipe(io.BytesIO(gzip.compress(data, 1) + b"\nP 0,320\n@@END\n"))
+        deadline = time.monotonic() + 5
+        page = pc.read_gzip(lambda n: pipe.read(n, deadline), pipe.unread, len(data))
+        self.assertEqual(page, data)
+        self.assertEqual([pipe.readline(deadline) for _ in range(3)], ["", "P 0,320", "@@END"])
+
+    def test_gzip_bad_or_oversized_frame_is_refused(self):
+        stream = gzip.compress(bytes(1000), 1)
+        for bad, limit in ((b"not gzip", 1000), (stream, 999), (stream[:-4], 1000)):
+            source = io.BytesIO(bad)
+            with self.assertRaises(ValueError):
+                pc.read_gzip(source.read, lambda rest: None, limit)
 
     def test_lzop_checksum_mismatch_is_caught(self):
         data = bytes(range(256)) * 600

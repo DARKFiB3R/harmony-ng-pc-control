@@ -289,7 +289,7 @@ def main():
             service = os.environ.get("PCC_SIM_SERVICE", "1")       # 0: firmware without the automation service
             helper = os.environ.get("PCC_SIM_HELPER") != "missing" or st.get("helper_installed")
             version = "remote-ui-automation-v1" if helper and service != "0" else ""
-            line(f"HELLO stride=480 pan=0,0 version={version} helper=simulated ui_pid=4242 lzop=yes service={service} " + info())
+            line(f"HELLO stride=480 pan=0,0 version={version} helper=simulated ui_pid=4242 zip=lzop service={service} " + info())
             line("@@END")
         elif cmd == "pcc_irq":
             sim_irq[0] += int(float(os.environ.get("PCC_SIM_IRQ", "40")) * (now() - sim_irq[1])) if sim_irq[1] else 0

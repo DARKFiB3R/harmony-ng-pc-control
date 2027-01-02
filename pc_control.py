@@ -17,8 +17,8 @@ has no automation service is shown view only.
 
 The screen is mirrored by fingerprint: the watcher hashes the displayed
 framebuffer page on the 950 (MD5, ~10-20 ms of its CPU) and sends the page,
-compressed with BusyBox lzop, only when the hash differs from the frame the
-window already shows. Each received frame is checked against that hash.
+compressed with BusyBox lzop (gzip where the BusyBox has no lzop), only when the
+hash differs from the frame the window already shows. Each received frame is checked against that hash.
 """
 
 import argparse
@@ -112,8 +112,8 @@ DEFAULT_SETTINGS = {"input_on": False, "body": "gloss", "buttons": "shaded", "mo
 
 # Shell functions defined once per SSH session (BusyBox ash on the 950).
 # Every reply ends with a sentinel line, so the bridge always knows where a
-# reply stops. Only the watcher's pcc_chk sends binary data: one lzop stream,
-# which is self-delimiting.
+# reply stops. Only the watcher's pcc_chk sends binary data: one lzop or gzip
+# stream, both self-delimiting. A gzip frame is marked "gz" on its F line.
 REMOTE_DEFS = r"""
 B=/data/busybox; FB=/sys/class/graphics/fb0; UI=/tmp/ui_inject; BUILTIN=no
 # Harmony-NG's USB install puts the automation client in /data (/usr/bin is only a fallback check):
@@ -122,13 +122,16 @@ for f in /data/ui_inject /usr/bin/ui_inject; do
   [ -x $f ] && [ "$($f version 2>/dev/null)" = remote-ui-automation-v1 ] && { UI=$f; BUILTIN=yes; break; }
 done
 S=$(cat $FB/stride 2>/dev/null); [ -n "$S" ] || S=480
+# lzop is the cheaper of the two on the 950; upstream Harmony-NG's BusyBox only has gzip.
+ZIP=none; a=$($B --list 2>/dev/null)
+echo "$a" | $B grep -qx gzip && ZIP=gzip
+echo "$a" | $B grep -qx lzop && ZIP=lzop
 SVC=0
 pcc_page() { $B dd if=/dev/fb0 bs=$S skip=${1#*,} count=320 2>/dev/null; }
 pcc_hello() {
   v=$($UI version 2>/dev/null); m=$($B md5sum $UI 2>/dev/null); u=$($B pidof remote_ui)
-  l=no; $B --list 2>/dev/null | $B grep -qx lzop && l=yes
   pcc_svc >/dev/null
-  echo "HELLO stride=$S pan=$(cat $FB/pan) version=$v helper=${m%% *} ui_pid=$u lzop=$l service=$SVC builtin=$BUILTIN $(pcc_info)"
+  echo "HELLO stride=$S pan=$(cat $FB/pan) version=$v helper=${m%% *} ui_pid=$u zip=$ZIP service=$SVC builtin=$BUILTIN $(pcc_info)"
   echo "@@END"
 }
 pcc_info() {
@@ -152,6 +155,7 @@ pcc_chk() {
   case "$st" in *'"screen_on":true'*) ;; *) echo "@@END"; return ;; esac
   p=$(cat $FB/pan); h=$(pcc_page $p | $B md5sum); h=${h%% *}
   if [ "$h" = "$1" ]; then echo "H $h $p"
+  elif [ $ZIP = gzip ]; then echo "F $h $p gz"; pcc_page $p | $B gzip -1 -c; echo; echo "P $(cat $FB/pan)"
   else echo "F $h $p"; pcc_page $p | $B lzop -1 -c; echo; echo "P $(cat $FB/pan)"; fi
   echo "@@END"
 }
@@ -222,6 +226,28 @@ class Pipe:
             chunk = bytes(self.buf[:n])
             del self.buf[:len(chunk)]
         return chunk
+
+    def unread(self, data):
+        with self.cv:
+            self.buf[:0] = data
+
+
+def read_gzip(read, unread, limit):
+    """One gzip stream from read(n). Bytes read past its end go back through unread()."""
+    stream = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    data = bytearray()
+    try:
+        while not stream.eof:
+            chunk = read(65536)
+            if not chunk:
+                raise ValueError("gzip stream cut short")
+            data += stream.decompress(chunk, limit + 1 - len(data))
+            if len(data) > limit:
+                raise ValueError("gzip frame larger than a screen page")
+    except zlib.error as exc:
+        raise ValueError(f"bad gzip stream: {exc}") from None
+    unread(stream.unused_data)
+    return bytes(data)
 
 
 class Channel:
@@ -913,8 +939,8 @@ class Controller:
             self.set_status("helper", "Putting ng-pc's input helper back on the remote…")
         elif hello.get("version") != HELPER_VERSION:
             self.set_status("helper", "View only: remote control needs one more step. See the Setup tab.")
-        elif hello.get("lzop") != "yes":
-            self.set_status("nolzop", "/data/busybox has no lzop applet, so the screen can't be mirrored.")
+        elif hello.get("zip") == "none":
+            self.set_status("nolzop", "/data/busybox has neither lzop nor gzip, so the screen can't be mirrored.")
         elif hello.get("stride", "480").isdigit() and int(hello["stride"]) < W * 2:
             self.set_status("fbformat", f"unexpected framebuffer stride {hello['stride']}")
         else:
@@ -1117,7 +1143,7 @@ class Controller:
                 elif line.startswith("H "):
                     unchanged = True
                 elif line.startswith("F "):
-                    _, want, pan = line.split()
+                    _, want, pan, *fmt = line.split()
 
                     def counted(n, _d=deadline):
                         nonlocal nbytes
@@ -1126,7 +1152,16 @@ class Controller:
                         return chunk
 
                     t1 = time.monotonic()
-                    page = lzo1x.read_lzop(counted)
+                    if fmt == ["gz"]:
+
+                        def give_back(data):
+                            nonlocal nbytes
+                            nbytes -= len(data)
+                            ch.out.unread(data)
+
+                        page = read_gzip(counted, give_back, stride * H)
+                    else:
+                        page = lzo1x.read_lzop(counted)
                     t2 = time.monotonic()
                     frame = (want, pan, page, t1, t2)
                 elif line.startswith("P "):
