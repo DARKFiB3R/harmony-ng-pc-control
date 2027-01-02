@@ -10,6 +10,7 @@ sim-backups/
 settings-sim.json
 hub-token-sim.bin
 pc-control*.log
+pc-control*-events.jsonl*
 host/out/
 host/obj/
 host/bin/

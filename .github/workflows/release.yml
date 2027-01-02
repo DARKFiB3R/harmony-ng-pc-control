@@ -119,11 +119,10 @@ jobs:
           gh release create $env:TAG --verify-tag (Get-ChildItem dist/*).FullName --title "ng-pc $env:TAG" --notes @"
           Download and double-click **$env:INSTALLER_NAME**. It verifies the release ZIP before installing ng-pc for your Windows user.
 
-          - Remap preserves Safe or Active mode, pauses handset input, and plays at least one full cycle of the ng·pc LCD animation.
-          - LCD text and icons scale smoothly. Screenshots can also be saved or copied from the cached LCD.
-          - Remote tab sections can be reordered.
-          - The offline renderer supports newer Harmony-NG display settings, and cached wheel and arrow-key navigation responds immediately.
-          - Live mirroring falls back to gzip on firmware that lacks the legacy framebuffer transfer tool.
+          - Active swipe previews use verified pages and learned routes to show consecutive swipes while the 950 catches up.
+          - Auto swipe presets exercise horizontal navigation, rapid reversals, and vertical navigation in Active or cached Safe mode.
+          - The System log and local event log show preview and handset timings and record whether a prediction matched.
+          - A manual tap or swipe on a sleeping LCD wakes the 950. The next gesture is sent normally.
 
           Built on GitHub from this tag's source, with signed build provenance. To check it yourself:
           ``gh attestation verify ng-pc-$env:TAG.zip --repo $env:GITHUB_REPOSITORY``

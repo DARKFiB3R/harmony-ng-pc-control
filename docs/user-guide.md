@@ -22,7 +22,15 @@ On **Remote**, use **Remote input** to switch between **Safe** and **Active**. n
 
 Switching modes clears queued gestures and held keys. **Safe** also turns off **Keep awake**. **Hub services** controls the Hub independently, so those switches can still change its operation in Safe.
 
-Click to tap, hold for a long press, drag or flick to swipe, and use the wheel to scroll. A click on a dark live screen wakes it first. On **Remote**, press **A** for Activities, **D** for Devices or **W** to wake. Select **?** for more shortcuts.
+Click to tap, hold for a long press, drag or flick to swipe, and use the wheel to scroll. A manual click or swipe that starts on a sleeping LCD only wakes it. The next gesture is sent normally. On **Remote**, press **A** for Activities, **D** for Devices or **W** to wake. Select **?** for more shortcuts.
+
+### Repeatable swipe tests
+
+Open **Remote controls → Auto swipe**, choose a preset, and click **Run**. **Left and right round trip** works well from Activities. **Rapid reversals** changes direction before the handset has time to settle. **Up and down** is useful on a paged Activities screen or in Settings.
+
+The preset starts from the current LCD page. In **Active**, it wakes the screen if needed and sends the swipes to the 950. In the **Safe** cached view, it runs locally. **Stop auto swipe** ends the remaining preset gestures. Commands the bridge has already accepted can still finish.
+
+The System log shows an `LCD #…` entry for each Active swipe. ng·pc also writes `pc-control-events.jsonl` beside the app. Join `receipt`, `bridge_timing`, and `lcd_timing` records using their session and gesture number. Use `auto_run` to find the swipes belonging to one preset. A preview can finish before the verified handset frame arrives. The log records both timings and whether the predicted destination matched.
 
 ## Cached navigation and Remap
 
@@ -34,6 +42,8 @@ On Windows, local simulation requires WSL 2 with x86-64 Ubuntu installed as `Ubu
 4. After changing activities or artwork, sync the 950 and run **Remap** again. If verification fails, ng·pc keeps the previous working cache. Check USB, the owner key and Ubuntu before retrying.
 
 If you already have a local 950 backup in the configured backup folder, choose **Try local backup** in **Safe** to build the initial cache from it. **Forget the map** clears the local profile and live prediction history.
+
+Remap refreshes the local renderer’s display files. Active swipe previews also use a separate cache of verified handset pages and transitions. ng·pc learns those transitions as you navigate. It can preload a learned route and preview consecutive swipes while the handset processes them in order.
 
 ## GitHub pane controls
 

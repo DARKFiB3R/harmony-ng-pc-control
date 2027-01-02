@@ -386,11 +386,13 @@ code { font: 11.5px Consolas, monospace; background: #262a34; padding: 0 3px; bo
 .setup [hidden] { display: none !important; }
 .su-body code { font: 11.5px Consolas, monospace; }
 
-#jump-menu {
+#jump-menu, #auto-swipe-menu {
   position: fixed; inset: 0; margin: auto; padding: 14px; width: fit-content; max-width: 94vw;
   height: fit-content; background: var(--panel); border: 1px solid #596175; border-radius: 9px;
   box-shadow: 0 8px 22px #0009;
 }
-#jump-menu:not(:popover-open) { display: none; }
-#remote-controls #jump-menu label { min-width: 0; }
+#jump-menu:not(:popover-open), #auto-swipe-menu:not(:popover-open) { display: none; }
+#remote-controls #jump-menu label, #remote-controls #auto-swipe-menu label { min-width: 0; }
+#auto-swipe-stop[hidden] { display: none; }
+#auto-swipe-status { font-size: 0.85em; }
 #go-hint:not(:empty) { display: block; margin-top: 6px; }

@@ -24,6 +24,8 @@ hash differs from the frame the window already shows. Each received frame is che
 import argparse
 import hashlib
 import http.server
+import logging
+from logging.handlers import RotatingFileHandler
 import json
 import tarfile
 import os
@@ -154,7 +156,8 @@ pcc_chk() {
   st=$(pcc_ust); echo "S $st"; echo "C $($B head -n 1 /proc/stat)"
   case "$st" in *'"screen_on":true'*) ;; *) echo "@@END"; return ;; esac
   p=$(cat $FB/pan); h=$(pcc_page $p | $B md5sum); h=${h%% *}
-  if [ "$h" = "$1" ]; then echo "H $h $p"
+  if [ "$h" = "$1" ]; then
+    if [ "$p" = "$(cat $FB/pan)" ]; then echo "H $h $p"; else echo "R"; fi
   elif [ $ZIP = gzip ]; then echo "F $h $p gz"; pcc_page $p | $B gzip -1 -c; echo; echo "P $(cat $FB/pan)"
   else echo "F $h $p"; pcc_page $p | $B lzop -1 -c; echo; echo "P $(cat $FB/pan)"; fi
   echo "@@END"
@@ -399,11 +402,13 @@ def crop(page, stride):
 # ------------------------------------------------------------------ event bus
 
 class Bus:
-    def __init__(self):
+    def __init__(self, journal=None):
         self.subs = set()
         self.lock = threading.Lock()
         self.last_seen = time.monotonic()
         self.ever = False
+        self.journal = journal
+        self.session = secrets.token_hex(8) if journal else None
 
     def subscribe(self):
         q = queue.Queue(maxsize=500)
@@ -418,6 +423,9 @@ class Bus:
             self.last_seen = time.monotonic()
 
     def publish(self, kind, data):
+        if self.journal and kind in ("log", "receipt", "lcd", "lcd_timing", "bridge_timing"):
+            entry = {k: v for k, v in data.items() if k != "reply"}
+            self.journal.info(json.dumps({"at": time.time(), "session": self.session, "event": kind, **entry}, ensure_ascii=False))
         msg = f"event: {kind}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode("utf-8")
         with self.lock:
             for q in list(self.subs):
@@ -504,6 +512,12 @@ class BackupRunner:
         self.remote_changed = bool(ref) and (ref.get("ui_md5") != info.get("ui_md5") or ref.get("conf_md5") != info.get("conf_md5"))
         if self.remote_changed:
             self.poke.set()
+
+    def read_activity(self, address):
+        if not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:\d{1,5})?", address) or not self.token_path.exists():
+            return None
+        token = backups.load_token(self.token_path)
+        return backups.hub_activity(address, token) if token else None
 
     def hub_services(self, body):
         """Read the Hub's service flags or change one explicit flag and read it back."""
@@ -649,19 +663,26 @@ def local_commands(root):
                         continue
                     with archive.extractfile(item) as stream:
                         config = json.load(stream)
-                    rows = {}
-                    for b in config["buttons"]:
-                        if b.get("ctype") == 1:
-                            rows.setdefault(str(b["ctx"]), []).append(b)
-                    pages = []
-                    for a in config["activities"]:
-                        buttons = sorted(rows.get(str(a["id"]), []), key=lambda b: int(b["bidx"]))
-                        pages.append((str(a["name"]), [str(b.get("label") or "Unnamed") for b in buttons]))
+                    pages = list(activity_command_rows(config).values())
                     if pages:
                         return pages
         except (OSError, tarfile.TarError, ValueError, TypeError, KeyError, AttributeError, EOFError):
             continue
     return []
+
+
+def activity_command_rows(config):
+    rows = {}
+    for button in config.get("buttons", []):
+        if button.get("ctype") == 1:
+            rows.setdefault(str(button["ctx"]), []).append(button)
+    pages = {}
+    for activity in config.get("activities", []):
+        activity_id = str(activity["id"])
+        if re.fullmatch(r"[A-Za-z0-9_-]+", activity_id):
+            buttons = sorted(rows.get(activity_id, []), key=lambda b: int(b["bidx"]))
+            pages[activity_id] = (str(activity["name"]), [str(b.get("label") or "Unnamed") for b in buttons])
+    return pages
 
 
 # Same first-match order as the 950's resolve_button_icon for activity labels.
@@ -754,6 +775,12 @@ class Controller:
         self.frame_hash = ""
         self.frame_seq = 0
         self.frame_meta = {}
+        self.lcd_frame = None   # atomic (metadata, verified RGB565 bytes)
+        self.lcd = None        # last settled verification, including unchanged pictures
+        self.lcd_revision = 0
+        self.screen_gate = threading.Lock()
+        self.screen_generation = 0
+        self.connection_generation = 0
         self.cpu_prev = None
         self.moving = False
         self.last_frame_at = 0.0
@@ -784,6 +811,9 @@ class Controller:
         self.map_skipped = 0
         self.map_last_ok = False
         self.device_names = []        # the remote's devices, in its own order (from the Hub's sync)
+        self.activity_commands = {}
+        self.read_hub_activity = None
+        self.hub_activity = None
         self.needs_activity = set()   # pages Map the UI skipped because no activity was on (by view)
         self.unsupported = {}   # remote_ui md5 -> Go-to destinations that build refused as destination_unsupported
         self.activity_ready = False   # ...and you're on one of them now, so they can be mapped
@@ -814,7 +844,8 @@ class Controller:
         return {"status": self.status, "hello": self.hello, "settings": self.settings,
                 "default_shots_dir": str(SHOTS),
                 "keep_awake": keep_awake, "input_on": input_on, "input_epoch": input_epoch, "state": self.state,
-                "frame": dict(self.frame_meta, seq=self.frame_seq) if self.frame else None,
+                "frame": self.lcd_frame[0] if self.lcd_frame else None, "lcd": self.lcd,
+                "activity": self.activity_context(),
                 "map": mapping,
                 "pc_load": watch_load.last, "irq_s": self.irq_s, "irq_high": self.irq_high >= 2, "destinations": list(DESTINATIONS), "keys": KEYS}
 
@@ -828,6 +859,8 @@ class Controller:
     def run(self):
         threading.Thread(target=self.screen_loop, daemon=True).start()
         threading.Thread(target=self.input_loop, daemon=True).start()
+        if self.read_hub_activity:
+            threading.Thread(target=self.activity_loop, daemon=True).start()
         link_since = None
         while not self.stop.is_set():
             if self.connected:
@@ -957,7 +990,14 @@ class Controller:
         if self.connected or self.inp:
             self.log("error", f"link lost: {why}")
         self.profile_watch = 0
-        self.connected = False
+        with self.screen_gate:
+            self.connected = False
+            self.screen_generation += 1
+            self.lcd = None
+            self.frame_hash = ""
+            self.hub_activity = None
+        with self.input_gate:
+            self.connection_generation += 1
         for ch in (self.inp, self.scr):
             if ch:
                 ch.close()
@@ -1106,35 +1146,42 @@ class Controller:
         self.state, self.state_at = st, time.monotonic()
         settled = bool(st.get("settled")) and not st.get("busy")
         self.moving = bool(st.get("screen_on")) and not settled
-        self.bus.publish("state", st)
+        self.bus.publish("state", dict(st, lcd_activity=self.activity_context()))
         return st
 
     def poll_state(self):
-        gesture = self.gesture_no
+        with self.screen_gate:
+            if self.in_gesture.is_set() or not self.scr:
+                return
+            generation, ch = self.screen_generation, self.scr
         t0 = time.monotonic()
-        with self.scr.lock:
-            self.scr.send("pcc_state")
-            lines, _ = self.scr.lines_until("@@END", t0 + 10)
-        if self.in_gesture.is_set() or gesture != self.gesture_no:
-            return
-        for line in lines:
-            if line.startswith("S "):
-                self.parse_state(line)
+        with ch.lock:
+            ch.send("pcc_state")
+            lines, _ = ch.lines_until("@@END", t0 + 10)
+        with self.screen_gate:
+            if self.in_gesture.is_set() or generation != self.screen_generation or ch is not self.scr:
+                return
+            for line in lines:
+                if line.startswith("S "):
+                    self.parse_state(line)
         self.bus.publish("link", {"rtt": round(1000 * (time.monotonic() - t0), 1)})
         if not self.moving:
             self.poke.set()  # settled: fetch the final frame now
 
     def check_screen(self):
         # A poll may still be reading the previous picture while a gesture runs.
-        gesture = self.gesture_no
+        with self.screen_gate:
+            if self.in_gesture.is_set() or not self.scr:
+                return
+            generation, ch = self.screen_generation, self.scr
         state_line = None
         t0 = time.monotonic()
         stride = int(self.hello.get("stride") or 480)
         frame = None
         nbytes = 0
         unchanged = False
-        with self.scr.lock:
-            ch = self.scr
+        retry = False
+        with ch.lock:
             ch.send(f"pcc_chk {self.frame_hash or 'none'}")
             deadline = t0 + 15
             rtt = None
@@ -1146,7 +1193,9 @@ class Controller:
                 elif line.startswith("C "):
                     self.cpu(line[2:])
                 elif line.startswith("H "):
-                    unchanged = True
+                    unchanged = line.split()[1] == self.frame_hash
+                elif line == "R":
+                    retry = True
                 elif line.startswith("F "):
                     _, want, pan, *fmt = line.split()
 
@@ -1179,12 +1228,20 @@ class Controller:
                     self.log("warn", f"screen: {line[:200]}")
         if rtt is not None:
             self.bus.publish("link", {"rtt": round(rtt, 1)})
-        if gesture != self.gesture_no or self.in_gesture.is_set():
-            return  # perform() requests another check after the reply
+        with self.screen_gate:
+            if generation != self.screen_generation or self.in_gesture.is_set() or ch is not self.scr:
+                return  # perform() requests another check after the reply
+            if retry:
+                self.poke.set()
+                return
+            self.apply_screen_check(state_line, frame, unchanged, nbytes, stride, t0)
+
+    def apply_screen_check(self, state_line, frame, unchanged, nbytes, stride, t0):
         if state_line is None:
             raise StateBusy("missing screen state")
         self.parse_state(state_line)
         if self.state and not self.state.get("screen_on"):
+            self.verify_lcd(on=False)
             self.bus.publish("screen", {"on": False})
             self.report_lag("(screen off) checked")
             self.learn_from = None
@@ -1192,7 +1249,7 @@ class Controller:
             self.settled_evt.set()
             return
         if frame is None:
-            if unchanged and not self.moving:
+            if unchanged and self.lcd_frame and not self.moving:
                 self.report_lag("unchanged, confirmed")
                 self.page_settled()
             return
@@ -1201,21 +1258,34 @@ class Controller:
             raise ValueError(f"page of {len(page)} bytes, expected {stride * H}")
         got = hashlib.md5(page).hexdigest()
         verified = got == want and pan != "torn"
+        if not verified:
+            # Never let an unverified read become the baseline for an H response.
+            threading.Timer(0.2, self.poke.set).start()
+            return
         self.frame = crop(page, stride)
         self.frame_hash = got
         self.frame_seq += 1
         self.last_frame_at = time.monotonic()
         self.own_usb_at = self.last_frame_at
         self.frame_meta = {"seq": self.frame_seq, "verified": verified, "bytes": nbytes,
+                           "content": screen_map.content_hash(self.frame).hex(),
+                           "through": self.gesture_no,
                            "fetch_ms": round(1000 * (t2 - t0)), "decode_ms": round(1000 * (t2 - t1)),
                            "md5": got[:8], "at": time.time()}
+        self.lcd_frame = (self.frame_meta, self.frame)
         self.bus.publish("frame", self.frame_meta)
-        if verified and not self.moving:
+        if not self.moving:
             self.report_lag(f"verified (fetch {self.frame_meta['fetch_ms']} ms, {nbytes // 1024} KB)")
             self.page_settled()
-        if not verified:
-            # The screen changed while it was read: look again shortly.
-            threading.Timer(0.2, self.poke.set).start()
+
+    def verify_lcd(self, on=True):
+        meta = self.lcd_frame[0] if on and self.lcd_frame else {}
+        lcd = {"seq": meta.get("seq", 0), "content": meta.get("content"),
+               "through": self.gesture_no, "page": self.pkey(self.state) if on else None, "on": on}
+        if not self.lcd or any(self.lcd.get(field) != value for field, value in lcd.items()):
+            self.lcd_revision += 1
+            self.lcd = dict(lcd, revision=self.lcd_revision)
+            self.bus.publish("lcd", self.lcd)
 
     def cpu(self, text):
         parts = text.split()
@@ -1265,15 +1335,26 @@ class Controller:
                 break
 
     def accepts_input(self, action):
-        return self.input_on and not self.map_running and action.get("_epoch", self.input_epoch) == self.input_epoch
+        return (self.input_on and not self.map_running
+                and action.get("_epoch", self.input_epoch) == self.input_epoch
+                and action.get("_connection", self.connection_generation) == self.connection_generation)
 
-    def browse(self, src, action):
+    def browse(self, src, action, live_content=None):
         """The saved LCD has no input channel, including when a request arrives late."""
         if self.map_running:
             raise PermissionError("Wait for Remap to finish before browsing saved pages.")
         if self.input_on or not self.map:
             raise PermissionError("Saved pages require Safe mode.")
         epoch = self.input_epoch
+        live = self.lcd if self.connected else None
+        if live_content is not None:
+            if (not live or not live["page"] or live["content"] != live_content or live["page"] != src
+                    or self.pkey(self.state) != src):
+                raise ValueError("The handset screen changed. Swipe again from the current screen.")
+        if not src and not action and live and live["page"]:
+            sample = self.lcd_frame
+            if sample and sample[0]["seq"] == live["seq"]:
+                return live["page"], screen_map.page_label(self.state), sample[1]
         # A clean install can render a local backup before learning any pages.
         if self.profile and not self.profile.stamp and not src and not action:
             with self.remap_gate:
@@ -1283,7 +1364,8 @@ class Controller:
                     root = self.settings.get("backup_root") or backups.DEFAULT_ROOT
                     if self.profile.upgrade_grid(root, self.theme):
                         self.publish_map()
-        if self.profile and self.profile.stamp:
+        opens_sim = action.get("kind") == "go" and action.get("dest") in ("activities", "devices", "menu")
+        if self.profile and self.profile.stamp and (not src or src.startswith("local|sim/") or opens_sim):
             if not isinstance(action, dict):
                 raise ValueError("Expected a local gesture")
             with self.profile.lock:
@@ -1306,6 +1388,16 @@ class Controller:
                     return hit
         prefix = theme + "|"
         if src and src.startswith(prefix):
+            if live_content is not None and screen_map.swipe_sig(action.get("points") or []) == "swipe:left":
+                if re.fullmatch(re.escape(prefix) + r"activities/grid\d+/list0", src):
+                    return self.browse_running_activity(prefix, src, action)
+            running = re.fullmatch(r"running/([A-Za-z0-9_-]+)/grid(\d+)", src[len(prefix):])
+            if running:
+                if (screen_map.swipe_sig(action.get("points") or []) == "swipe:right" or
+                        action.get("kind") == "key" and action["code"] in (364, 174, 158) or
+                        action.get("kind") == "tap" and action["y"] >= 306):
+                    return self.map.browse(theme, prefix + f"activities/grid{running[2]}/list0", {})
+                return None
             local = self.browse_commands(prefix, src[len(prefix):], action)
             if local:
                 return local
@@ -1344,19 +1436,40 @@ class Controller:
         if not 0 <= index < len(self.command_preview):
             return None
         name, labels = self.command_preview[index]
-        theme = prefix[:-1]
+        return self.command_picture(prefix + f"preview/act{index}", name, labels, offset,
+                                    prefix + f"activity_commands/act{index}/list0")
+
+    def browse_running_activity(self, prefix, src, action):
+        grid = re.fullmatch(re.escape(prefix) + r"activities/grid(\d+)/list0", src)
+        if not grid:
+            return None
+        activity = self.activity_context()
+        # Keep known page-to-page navigation. An old command prediction from this
+        # grid may belong to a different activity, even if the selection is unchanged.
+        hit = self.map.browse(prefix[:-1], src, action)
+        if hit and hit[0] != src and screen_map.view_of(hit[0]) == "activities":
+            return hit
+        commands = self.activity_commands.get(activity["id"]) if activity else None
+        if not commands:
+            return hit if hit and screen_map.view_of(hit[0]) != "activity_commands" else None
+        activity_id = activity["id"]
+        name, labels = commands
+        return self.command_picture(prefix + f"running/{activity_id}/grid{grid[1]}", name, labels, 0)
+
+    def command_picture(self, key, name, labels, offset, reference=None):
+        theme = key.split("|", 1)[0]
         if theme not in self.preview_art:
             self.preview_art[theme] = command_art(self.settings.get("backup_root") or backups.DEFAULT_ROOT, theme)
         art = self.preview_art[theme].copy()
-        if art:
+        if art and reference:
             # Reuse saved header, handle and button icons without requesting a live frame.
-            ref = self.map.browse(theme, prefix + f"activity_commands/act{index}/list0", {})
+            ref = self.map.browse(theme, reference, {})
             if ref and len(ref[2]) == 240 * 320 * 2:
                 art["frame"] = base64.b64encode(ref[2]).decode("ascii")
         # 950 command rows have a 6 px gutter and a 268 px viewport.
         limit = max(0, len(labels) * 53 - 6 - 268)
         offset = min(limit, max(0, ((offset + 26) // 53) * 53))
-        return (prefix + f"preview/act{index}/list{offset}", name,
+        return (key + (f"/list{offset}" if reference else ""), name,
                 {"name": name, "labels": labels, "offset": offset, "limit": limit, "art": art,
                  "icons": command_icons(labels)})
 
@@ -1371,7 +1484,7 @@ class Controller:
             if not self.accepts_input(action):
                 raise PermissionError("Remote input is Safe or the mode has changed.")
             try:
-                self.actions.put_nowait(dict(action, _epoch=self.input_epoch))
+                self.actions.put_nowait(dict(action, _epoch=self.input_epoch, _connection=self.connection_generation))
             except queue.Full:
                 raise PermissionError("too many actions queued; wait for the remote to catch up")
 
@@ -1424,7 +1537,9 @@ class Controller:
     def perform(self, action):
         if "_epoch" not in action:
             action = dict(action, _epoch=self.input_epoch)
-        self.in_gesture.set()
+        with self.screen_gate:
+            self.screen_generation += 1
+            self.in_gesture.set()
         sent = time.monotonic()
         self.ran_on_remote = False
         try:
@@ -1528,10 +1643,48 @@ class Controller:
         try:
             cfg = json.loads("".join(lines))
             self.device_names = [str(d.get("name") or f"device {i + 1}") for i, d in enumerate(cfg.get("devices") or [])]
-        except (ValueError, AttributeError):
+            self.activity_commands = activity_command_rows(cfg)
+        except (ValueError, AttributeError, TypeError, KeyError):
             self.log("warn", "couldn't read the remote's device list; finding the devices by trying each number")
             self.device_names = []
+            self.activity_commands = {}
         return self.device_names
+
+    def activity_context(self):
+        if not self.connected:
+            return None
+        # Automation's selected_activity is the home cursor. Only an explicit
+        # running ID or a fresh reading from the configured Hub can name it.
+        activity = (self.state or {}).get("active_activity_id")
+        source = "handset"
+        if activity is None:
+            source = "hub"
+            sample = self.hub_activity
+            if not sample or sample[0] != self.settings.get("hub_address") or time.monotonic() - sample[1] > 6:
+                return None
+            activity = sample[2]
+        if str(activity) == "-1":
+            return {"id": "-1", "name": "Power off", "source": source}
+        if str(activity) in self.activity_commands:
+            return {"id": str(activity), "name": self.activity_commands[str(activity)][0], "source": source}
+        return None
+
+    def activity_loop(self):
+        published = None
+        while not self.stop.wait(2):
+            address = self.settings.get("hub_address")
+            channel = self.scr
+            if self.connected and address:
+                try:
+                    activity = self.read_hub_activity(address)
+                except (OSError, ValueError, http.client.HTTPException):
+                    activity = None
+                if self.connected and channel is self.scr and address == self.settings.get("hub_address"):
+                    self.hub_activity = (address, time.monotonic(), activity)
+            after = self.activity_context()
+            if published != after:
+                published = after
+                self.bus.publish("activity", after)
 
     def busy_backup(self):
         return bool(self.on_remote_change and getattr(self.on_remote_change, "__self__", None) and
@@ -1689,19 +1842,22 @@ class Controller:
         self.learn_from = None
         if action.get("quiet") or action["kind"] == "wake":
             return
-        sig = screen_map.action_sig(action)
         fresh = (self.state if self.state and not self.moving and time.monotonic() - self.state_at < 3 else None)
-        if fresh is None and sig:
+        sig = screen_map.action_sig(action, self.pkey(self.state))
+        if fresh is None and (sig or action["kind"] == "path" and (self.state or {}).get("view") in ("activities", "settings")):
             fresh = self.fresh_state()   # one short question (about 15 ms) so the move can be learned
         src = self.pkey(fresh)
+        sig = screen_map.action_sig(action, src)
         if sig and src:
             self.learn_from = (src, sig)
         if action.get("quiet_map"):
             return   # Map the UI: learn, but don't flash guesses
-        if self.settings.get("predict") == "off" or not sig:
+        if self.settings.get("predict") == "off" or not sig or sig == "swipe:right":
             return
         # A jump lands on the same page from anywhere, even from a dark screen.
         hit = self.map.predict(src or (f"{self.theme or 'theme'}|*" if sig.startswith("go:") else None), sig) if self.map else None
+        if hit and (sig.startswith("swipe:") and hit[0] == src or self.legacy_settings_page(hit[0])):
+            hit = None
         local = action["kind"] != "key" or action.get("code") in (364, 102)
         if not hit and not local:
             return   # an RF key that the map hasn't seen: it usually leaves the screen as it is
@@ -1713,8 +1869,9 @@ class Controller:
                (row.get("hub") and self.hub_digest and row["hub"] != self.hub_digest and screen_map.view_of(key) in screen_map.HUB_VIEWS):
                 label += " (may be out of date)"
             self.pred = {"id": self.pred_id, "key": key, "label": label, "t": time.monotonic(),
-                         "frame": screen_map.with_fresh_status(page, self.frame)}
-            self.bus.publish("predict", {"id": self.pred_id, "kind": "map", "label": label})
+                         "frame": page if sig.startswith("swipe:") else screen_map.with_fresh_status(page, self.frame)}
+            self.bus.publish("predict", {"id": self.pred_id, "kind": "map", "label": label, "page": key,
+                                         "preview_id": action.get("preview_id")})
         else:
             self.pred = {"id": self.pred_id, "key": None, "label": None, "t": time.monotonic(), "frame": None}
             data = {"id": self.pred_id, "kind": "wait", "label": "not mapped yet"}
@@ -1722,12 +1879,31 @@ class Controller:
                 data["at"] = [int(action["x"]), int(action["y"])]
             self.bus.publish("predict", data)
 
-    def peek(self, direction):
+    def peek(self, direction, page=None, with_page=False, chain=False):
         """The picture a sideways swipe led to last time from the current page, or None."""
-        if direction not in ("left", "right") or not self.map:
+        if not self.map:
             return None
-        hit = self.map.predict(self.pkey(self.state), f"swipe:{direction}", count=False)
-        return screen_map.with_fresh_status(hit[2], self.frame) if hit else None
+        if page:
+            if chain and (not self.connected or not page.startswith(f"{self.theme or 'theme'}|")):
+                return None
+            if not chain and (not self.lcd or page != self.lcd["page"]):
+                return None
+        page = page or self.pkey(self.state)
+        directions = ("left", "right") if chain else ("left",)
+        if direction not in directions and not (direction in ("up", "down") and screen_map.vertical_page_swipes(page)):
+            return None
+        hit = self.map.predict(page, f"swipe:{direction}", count=False, exact=chain)
+        if not hit or (not chain and hit[0] == page) or self.legacy_settings_page(hit[0]):
+            return None
+        if with_page:
+            return hit[0], hit[2]
+        return screen_map.with_fresh_status(hit[2], self.frame)
+
+    def legacy_settings_page(self, key):
+        """Older cached Settings pictures cannot identify the selected row."""
+        selection = (self.state or {}).get("settings_selection")
+        return (type(selection) is int and selection >= 0 and screen_map.view_of(key) == "settings"
+                and not re.search(r"/sel\d+(?:/|$)", key))
 
     def end_prediction(self, label, cancelled=False):
         pred, self.pred = self.pred, None
@@ -1740,6 +1916,7 @@ class Controller:
 
     def page_settled(self):
         """The remote is resting on a page with an exact picture: file it, the move that led here, end any prediction."""
+        self.verify_lcd()
         st = self.state
         key = self.pkey(st)
         label = screen_map.page_label(st) if st else None
@@ -1749,9 +1926,10 @@ class Controller:
         elif self.awaiting_settle:
             self.bus.publish("predict_end", {"id": 0, "ms": None, "label": label, "cancelled": False, "matched": None})
         self.awaiting_settle = False
-        if self.map and key and self.frame and self.learned != (key, self.frame_hash):
+        content = screen_map.content_hash(self.frame) if self.map and key and self.frame else None
+        if content and self.learned != (key, content):
             self.map.learn_page(key, label, self.frame, self.remote_info.get("ui_md5"), self.hub_digest)
-            self.learned = (key, self.frame_hash)
+            self.learned = (key, content)
             if not self.map_running:
                 self.publish_map()
         if (self.needs_activity and not self.activity_ready and key and not self.map_running
@@ -1770,6 +1948,10 @@ class Controller:
             return
         no, sent, done = probe
         now = time.monotonic()
+        self.bus.publish("bridge_timing", {
+            "n": no, "input_to_reply_ms": round(1000 * (done - sent)),
+            "reply_to_verification_ms": round(1000 * (now - done)), "verification": how,
+        })
         self.log("info", f"timing #{no} · input start to reply {round(1000 * (done - sent))} ms · "
                          f"reply to bridge picture {round(1000 * (now - done))} ms · {how}")
 
@@ -1787,6 +1969,22 @@ class Controller:
             st = self.state if time.monotonic() - self.state_at < 1.0 else self.fresh_state()
             if not self.accepts_input(action):
                 return
+            if action.get("auto_run"):
+                if not st or not st.get("screen_on") or not st.get("view"):
+                    lines, rc, _ = self.ui_call("pcc_run 'sleep 0'", 20, action)
+                    wake_state = self.first_json(lines) if rc == 0 else None
+                    if wake_state and wake_state.get("ok") and wake_state.get("screen_on"):
+                        st = self.parse_state("S " + json.dumps(wake_state))
+                    else:
+                        st = self.fresh_state()
+                    if not self.accepts_input(action):
+                        return
+                if not st or not st.get("screen_on") or st.get("busy"):
+                    self.receipt(action, "refused", "Auto swipe could not confirm an awake screen.", st, None)
+                    return
+                if st.get("view") not in ("activities", "favorites", "activity_commands", "numpad", "devices", "settings"):
+                    self.receipt(action, "refused", "Auto swipe stopped outside a navigation screen.", st, None)
+                    return
             if action.get("quiet_map") and (not st or not st.get("screen_on") or st.get("busy")):
                 self.map_stop.set()
                 self.settled_evt.set()
@@ -1811,7 +2009,7 @@ class Controller:
         if reply is not None:
             self.state, self.state_at = reply, time.monotonic()
             self.moving = bool(reply.get("screen_on")) and not (reply.get("settled") and not reply.get("busy"))
-            self.bus.publish("state", reply)
+            self.bus.publish("state", dict(reply, lcd_activity=self.activity_context()))
         if rc == 0 and reply and reply.get("ok"):
             status = reply.get("status", "ok")
             if action["kind"] == "wake" and status == "state":
@@ -1845,7 +2043,8 @@ class Controller:
                "view": (reply or {}).get("view"), "settings_page": (reply or {}).get("settings_page"),
                "settled": (reply or {}).get("settled"), "frames": r.get("frames"),
                "expected_frames": r.get("expected_frames"), "mismatch": r.get("mismatch"),
-               "reply": reply}
+               "reply": reply, "preview_id": action.get("preview_id"), "auto_run": action.get("auto_run"),
+               "accepted": bool(reply and reply.get("ok") and status not in ("refused", "error", "woke"))}
         if action.get("kind") == "go" and "destination_unsupported" in f"{status} {detail}":
             # This build has no such screen and never will: remember it for this remote_ui, and
             # let the window grey the destination out. Never guess another number for it.
@@ -1861,7 +2060,11 @@ class Controller:
             return   # Map the UI reports its steps on its own progress line
         level = "info" if status in ("verified", "jumped", "state", "woke") else "warn"
         took = f" ({row['ack_ms']} ms)" if ms is not None else ""
-        self.log(level, f"#{row['n']} {what} {where}: {status}{' - ' + detail if detail else ''}{took}")
+        preview_id = row["preview_id"]
+        correlation = ""
+        if action.get("kind") == "path" and isinstance(preview_id, str) and re.fullmatch(r"[a-z0-9]{1,24}-\d{1,12}", preview_id):
+            correlation = f" · input {preview_id}"
+        self.log(level, f"#{row['n']} {what} {where}: {status}{' - ' + detail if detail else ''}{took}{correlation}")
 
     def remote_log(self, n):
         scr = self.scr
@@ -1927,17 +2130,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if url.path == "/frame":
             if not self._token_ok(query):
                 return self._send(403, {"error": "token"})
-            frame = self.ctl.frame
-            if frame is None:
+            sample = self.ctl.lcd_frame
+            if sample is None:
                 return self._send(404, {"error": "no frame yet"})
-            return self._send(200, frame, "application/octet-stream", {"X-Frame-Seq": str(self.ctl.frame_seq)})
+            meta, frame = sample
+            return self._send(200, frame, "application/octet-stream",
+                              {"X-Frame-Seq": str(meta["seq"]), "X-Frame-Through": str(meta["through"])})
         if url.path == "/peek":
             if not self._token_ok(query):
                 return self._send(403, {"error": "token"})
-            page = self.ctl.peek(query.get("dir", [""])[0])
-            if page is None:
+            hit = self.ctl.peek(query.get("dir", [""])[0], query.get("page", [None])[0],
+                                with_page=True, chain=query.get("chain") == ["1"])
+            if not hit:
                 return self._send(404, {"error": "not in the map"})
-            return self._send(200, page, "application/octet-stream")
+            key, pixels = hit
+            return self._send(200, pixels, "application/octet-stream", {"X-Page": urllib.parse.quote(key)})
         if url.path == "/predicted":
             if not self._token_ok(query):
                 return self._send(403, {"error": "token"})
@@ -1961,6 +2168,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not self._token_ok(query):
                 return self._send(403, {"error": "token"})
             return self._send(200, self.ctl.map_status() if self.ctl.map else {})
+        if url.path == "/api/map/swipes":
+            if not self._token_ok(query):
+                return self._send(403, {"error": "token"})
+            ctl = self.ctl
+            edges, frames = ctl.map.swipe_map(ctl.theme or "theme", ctl.remote_info.get("ui_md5"), ctl.hub_digest) if ctl.map else ([], {})
+            edges = [edge for edge in edges if not ctl.legacy_settings_page(edge[0]) and not ctl.legacy_settings_page(edge[2])]
+            used = {edge[2] for edge in edges}
+            return self._send(200, {"edges": edges, "frames": {
+                key: base64.b64encode(frames[key]).decode("ascii") for key in used}})
         if url.path == "/api/snapshot":
             if not self._token_ok(query):
                 return self._send(403, {"error": "token"})
@@ -2101,7 +2317,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if not isinstance(body, dict) or not isinstance(body.get("src", ""), str):
                     raise ValueError("Expected a saved page key")
                 try:
-                    hit = ctl.browse(body.get("src"), body.get("action") or {})
+                    hit = ctl.browse(body.get("src"), body.get("action") or {}, body.get("live_content"))
                 except (RuntimeError, OSError, KeyError, TypeError, subprocess.SubprocessError) as exc:
                     return self._send(409, {"error":offline_map.reason(exc)})
                 if not hit:
@@ -2211,6 +2427,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 # A line from the page for the app's log (the GitHub pane's problems, for now).
                 level = body.get("level") if body.get("level") in ("info", "warn", "error") else "info"
                 ctl.log(level, str(body.get("text") or "")[:300])
+                if isinstance(body.get("lcd_timing"), dict):
+                    ctl.bus.publish("lcd_timing", body["lcd_timing"])
                 return self._send(200, {"ok": True})
             if path == "/api/setup":
                 op = body.get("op")
@@ -2508,7 +2726,13 @@ def main(argv=None):
             return ssh_argv(ctl.key().get("path") or str(setup_check.ssh_dir() / "harmony_owner_ed25519"))
     if args.sim:   # the simulator keeps its own settings, so trying things never changes the real ones
         globals()["SETTINGS_FILE"] = HERE / "settings-sim.json"
-    bus = Bus()
+    journal = logging.Logger("ng-pc events", logging.INFO)
+    try:
+        event_name = "pc-control-sim-events.jsonl" if args.sim else "pc-control-events.jsonl"
+        journal.addHandler(RotatingFileHandler(HERE / event_name, maxBytes=2_000_000, backupCount=2, encoding="utf-8"))
+    except OSError as exc:
+        print(f"Could not open the ng-pc event log: {exc}", flush=True)
+    bus = Bus(journal)
     screens = screen_map.ScreenMap(HERE / ("screen-map-sim.sqlite" if args.sim else "screen-map.sqlite"))
     ctl = Controller(argv_factory, bus, screens)
     if not args.sim:
@@ -2521,6 +2745,8 @@ def main(argv=None):
     Handler.backups = BackupRunner(ctl, root, token_path,
                                    (lambda: [sys.executable, "-u", str(HERE / "sim950.py")]) if args.sim else (lambda: argv_factory()[:-1]))
     Handler.backups.sim = args.sim
+    if not args.sim:
+        ctl.read_hub_activity = Handler.backups.read_activity
     threading.Thread(target=Handler.backups.loop, daemon=True).start()
     Handler.ctl = ctl
     Handler.token = secrets.token_urlsafe(24)
@@ -2535,6 +2761,7 @@ def main(argv=None):
         sys.exit("no free port")
     Handler.port = server.server_address[1]
     url = f"http://127.0.0.1:{Handler.port}/?t={Handler.token}"
+    bus.publish("log", {"t": time.strftime("%H:%M:%S"), "level": "info", "text": "ng-pc session started"})
     threading.Thread(target=server.serve_forever, daemon=True).start()
     threading.Thread(target=ctl.run, daemon=True).start()
     threading.Thread(target=ctl.keep_awake_loop, daemon=True).start()

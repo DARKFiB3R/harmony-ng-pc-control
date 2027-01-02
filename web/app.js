@@ -9,6 +9,13 @@ import { initSetup, setupTab } from './setup.js';
 const TOKEN = new URLSearchParams(location.search).get('t') || '';
 const W = 240, H = 320, FRAME_MS = 12, MAX_SEGMENTS = 24, MAX_MS = 10000;
 const $ = (id) => document.getElementById(id);
+const AUTO_SWIPE_POINTER = 7101;
+const autoSwipePresets = {
+  'round-trip': {pace:740, directions:['left','left','left','left','left','right','right','right','right','right']},
+  rapid: {pace:240, directions:['left','left','right','right','left','left','right','right']},
+  vertical: {pace:620, directions:['up','down','up','down','up','down']},
+};
+let autoSwipeRun = null;
 
 const ui = {
   settings: { body: 'gloss', buttons: 'shaded', moving: '2fps', idle: '2s', github: '1m', predict: 'line', trail: 'on' },
@@ -43,6 +50,14 @@ let saved = false, savedKey = '', savedPixels = null, modeRevision = 0;
 let savedBeforeRemap = false, hadCacheBeforeRemap = false;
 let remapLoopComplete = false, pendingMapEnd = null;
 let browseQueue = Promise.resolve();
+let activeQueue = Promise.resolve(), activePreview = null, activeNumber = 0, connectionRevision = 0;
+const previewSession = Math.random().toString(36).slice(2);
+let lcd = null, neighborPage = null, savedFollowing = false, savedTouched = false;
+let swipeHistory = [], verifiedRight = new Map(), settingsParents = new Map();
+const swipeCache = new Map();
+let swipeMapTheme = null;
+let swipeMapRevision = 0;
+let swipeTiming = null;
 // A preview contains names only. Paint locally and keep it separate from live frames.
 let commandList = null, listFrame = 0, wheelSettle = 0;
 const rowPitch = 53, listTop = 38, listBottom = 306;
@@ -51,6 +66,7 @@ function updateShotButtons() {
   const hasFrame = !ui.mapCounts?.running && !!(saved ? savedPixels : ui.lastFrame);
   $('b-shot').disabled = !hasFrame;
   $('b-copy').disabled = !hasFrame || !screenCanvas;
+  updateAutoSwipeControls();
 }
 
 function stopListMotion() {
@@ -223,6 +239,11 @@ function commandPicture({ name, labels, offset, limit, wall, frame, body, headin
 
 function browseSaved(action) {
   const revision = modeRevision;
+  const live = action && savedFollowing ? lcd : null;
+  if (action) {
+    savedTouched = true;
+    savedFollowing = false;
+  }
   browseQueue = browseQueue.then(async () => {
     if (!saved || revision !== modeRevision) return;
     // A previous frame may have scheduled an idle tick while this input was queued.
@@ -232,7 +253,7 @@ function browseSaved(action) {
     }
     const response = await fetch('/api/map/browse', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-PCC-Token': TOKEN },
-      body: JSON.stringify({ src: savedKey, action }),
+      body: JSON.stringify({ src: live?.page || savedKey, action, live_content: live?.content }),
     });
     if (!response.ok) {
       if (response.status !== 404) throw Error((await response.json()).error || 'Preview unavailable');
@@ -251,7 +272,7 @@ function browseSaved(action) {
       ? await response.json() : null;
     if (preview) await prepareCommands(preview);
     const pixels = preview ? commandPicture(preview) : new Uint16Array(await response.arrayBuffer());
-    if (!saved || revision !== modeRevision) return;
+    if (!saved || revision !== modeRevision || (!action && savedFollowing)) return;
     savedKey = decodeURIComponent(response.headers.get('X-Page'));
     stopListMotion();
     commandList = preview;
@@ -275,10 +296,32 @@ function browseSaved(action) {
     $('pred-text').textContent = 'Cached · ' + label + (grid ? ' · Page ' + (Number(grid[1]) + 1) : '') + (Number(offset) ? ' · ' + offset + ' px' : '');
   }).catch((e) => {
     if (saved && revision === modeRevision) {
+      if (live && (lcd?.page !== live.page || lcd?.content !== live.content)) {
+        savedFollowing = !!lcd?.page;
+        followSavedLCD();
+      }
       $('pred-text').textContent = 'Cached · ' + e.message;
       log('error', 'Navigate cached UI · ' + e.message);
     }
   });
+}
+
+function followSavedLCD() {
+  if (!saved || !savedFollowing || !lcd?.page || lcd.seq !== ui.frameSeq || !ui.lastFrame) return false;
+  savedKey = lcd.page;
+  savedPixels = ui.lastFrame;
+  commandList = null;
+  $('pred-text').textContent = 'Safe · ' + (ui.activity?.name || 'Following handset');
+  if (screenCanvas) drawFrame(savedPixels);
+  updateShotButtons();
+  return true;
+}
+
+function showActivity(activity) {
+  ui.activity = activity;
+  if (ui.state) ui.state = {...ui.state, lcd_activity: activity};
+  if (savedFollowing) followSavedLCD();
+  if (ui.state) showState(ui.state);
 }
 
 function hasCache(map) {
@@ -286,12 +329,23 @@ function hasCache(map) {
 }
 
 function changeView(local) {
+  stopAutoSwipe();
   const mapping = !!ui.mapCounts?.running;
   clearTimeout(offlineIdle);
   clearTimeout(wheelTimer);
   wheelPending = wheelTimer = wheelNext = 0;
   modeRevision++;
+  finishSwipeTiming('view changed');
+  activePreview = null;
+  swipeHistory = [];
+  verifiedRight.clear();
+  settingsParents.clear();
+  swipeCache.clear();
+  swipeMapTheme = null;
+  neighborPage = null;
   saved = local && !mapping;
+  savedTouched = false;
+  savedFollowing = saved && !!lcd?.page;
   savedKey = '';
   stopListMotion();
   commandList = null;
@@ -328,10 +382,11 @@ function changeView(local) {
   if (ui.state) showState(ui.state);
   else if (!saved) $('view-now').textContent = '';
   if (saved) {
-    browseSaved(null);
+    if (!followSavedLCD() && !savedFollowing) browseSaved(null);
   } else {
     if (badge) badge.textContent = '';
     frameAge();
+    primeSwipePages();
   }
 }
 
@@ -366,7 +421,7 @@ function completeRemapLoop() {
   if (pendingMapEnd) updateMap(pendingMapEnd, true);
 }
 
-function act(action) {
+function act(action, contact = null) {
   if (ui.mapCounts?.running) return;
   if (!ui.inputOn) {
     clearTimeout(offlineIdle);
@@ -376,14 +431,40 @@ function act(action) {
       paintOffset(Math.max(0, Math.min(commandList.limit, commandList.offset + (action.code === 108 ? rowPitch : -rowPitch))));
       return;
     }
-    if (saved && savedKey.includes('|preview/') && action.kind === 'tap' && action.y < listBottom) {
+    if (saved && commandList && action.kind === 'tap' && action.y < listBottom) {
       $('pred-text').textContent = 'Cached · Commands are inactive';
       return;
     }
     if (saved && action.kind !== 'wake') browseSaved(action);
     return;
   }
-  post('/api/act', { ...action, _epoch: ui.inputEpoch }).catch((e) => log('warn', e.message));
+  const revision = modeRevision;
+  const connection = connectionRevision;
+  const request = { ...action, _epoch: ui.inputEpoch, preview_id: previewSession + '-' + ++activeNumber };
+  if (contact && ui.status === 'online') {
+    finishSwipeTiming('superseded');
+    const first = action.points[0], last = action.points.at(-1);
+    const dx = last[0] - first[0], dy = last[1] - first[1];
+    const direction = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : (dy < 0 ? 'up' : 'down');
+    const timing = swipeTiming = { ...contact, id: request.preview_id, kind: action.fling ? 'fling' : 'drag',
+      source: lcd?.page, direction, previewUpdates: 0 };
+    timing.timeout = setTimeout(() => {
+      if (swipeTiming === timing) finishSwipeTiming('timed out');
+    }, 12000);
+  } else {
+    finishSwipeTiming('superseded');
+  }
+  if (ui.status === 'online' && action.kind !== 'wake') previewAction(request);
+  activeQueue = activeQueue.then(async () => {
+    if (connection !== connectionRevision || revision !== modeRevision || !ui.inputOn || ui.mapCounts?.running) return;
+    try {
+      await post('/api/act', request);
+    } catch (e) {
+      if (swipeTiming?.id === request.preview_id) finishSwipeTiming('dispatch failed');
+      if (revision === modeRevision && activePreview?.id === request.preview_id) finishActive({cancelled: true});
+      log('warn', e.message);
+    }
+  });
 }
 
 function setSetting(key, value) {
@@ -783,16 +864,25 @@ function toScreen(ev) {
 // Listeners sit on the card's shadow root in the capture phase, so they run
 // before (and instead of) the card's own handlers.
 function attachTouch(root, el) {
-  let pts = null, revision = 0, startOffset = 0, scrolling = false;
+  let pts = null, revision = 0, startOffset = 0, scrolling = false, source = null;
+  let lastDrag = null, dragGap = 0, wakeOnly = false;
+  let pointerId = null;
   const inside = (ev) => ev.composedPath().includes(el);
   root.addEventListener('pointerdown', (ev) => {
     if (ev.button !== 0 || !inside(ev) || ui.mapCounts?.running || (!ui.inputOn && !saved)) return;
+    if (autoSwipeRun && ev.pointerId !== AUTO_SWIPE_POINTER) stopAutoSwipe();
+    pointerId = ev.pointerId;
     ev.preventDefault(); ev.stopPropagation();
     try { el.setPointerCapture(ev.pointerId); } catch { /* synthetic pointer */ }
     const [x, y] = toScreen(ev);
     revision = modeRevision;
+    lastDrag = null;
+    dragGap = 0;
+    source = savedFollowing ? lcd : null;
     pts = [[x, y, performance.now()]];
     scrolling = false;
+    wakeOnly = ui.inputOn && !ui.screenOn && ev.pointerId !== AUTO_SWIPE_POINTER;
+    if (wakeOnly) return;
     if (saved && commandList) {
       stopListMotion();
       startOffset = commandList.offset;
@@ -800,11 +890,17 @@ function attachTouch(root, el) {
       return;
     }
     clearTrail(); drawTrail(pts);
+    if (activePreview) {
+      activePreview.interrupted = true;
+      const pixels = hasVerifiedSource() ? ui.lastFrame : activePreview.pixels;
+      if (pixels) drawFrame(pixels);
+    }
     dragStart();
   }, true);
   root.addEventListener('pointermove', (ev) => {
-    if (!pts || revision !== modeRevision) return;
+    if (!pts || ev.pointerId !== pointerId || revision !== modeRevision) return;
     ev.stopPropagation();
+    if (wakeOnly) return;
     const co = ev.getCoalescedEvents ? ev.getCoalescedEvents() : [];
     for (const e of co.length ? co : [ev]) {
       const [x, y] = toScreen(e);
@@ -823,16 +919,25 @@ function attachTouch(root, el) {
       return;
     }
     drawTrail(pts);
-    dragMove(pts);
+    if (dragMove(pts)) {
+      const now = performance.now();
+      if (lastDrag !== null) dragGap = Math.max(dragGap, now - lastDrag);
+      lastDrag = now;
+    }
   }, true);
   const finish = (ev, cancelled) => {
-    if (!pts) return;
+    if (!pts || ev.pointerId !== pointerId) return;
     ev.stopPropagation();
     const tUp = performance.now();
     const p = pts; pts = null;
     if (revision !== modeRevision) return;
+    if (wakeOnly) {
+      if (!cancelled) act({kind:'wake'});
+      return;
+    }
+    if (source && (source.page !== lcd?.page || source.content !== lcd?.content)) return;
     // A fast swipe can reach its endpoint between the last move and release.
-    if (!cancelled && saved && savedKey.includes('|sim/')) {
+    if (!cancelled) {
       const [x, y] = toScreen(ev);
       const last = p[p.length - 1];
       if (x !== last[0] || y !== last[1]) p.push([x, y, tUp]);
@@ -844,13 +949,93 @@ function attachTouch(root, el) {
       settleList(!cancelled && elapsed >= 8 ? (first[1] - last[1]) / elapsed : 0);
       return;
     }
-    if (cancelled) { clearTrail(); dragEnd(false); return; }
-    const kind = sendContact(p, tUp);
-    if (ui.inputOn) dragEnd(kind === 'path');
+    if (cancelled) {
+      clearTrail();
+      dragEnd();
+      reconcileActive();
+      paintActiveFrame();
+      return;
+    }
+    sendContact(p, tUp, dragGap, ev.pointerId === AUTO_SWIPE_POINTER ? autoSwipeRun?.id : null);
+    if (ui.inputOn) dragEnd();
     setTimeout(clearTrail, 450);
   };
   root.addEventListener('pointerup', (ev) => finish(ev, false), true);
   root.addEventListener('pointercancel', (ev) => finish(ev, true), true);
+}
+
+function autoSwipeAvailable() {
+  if (!screenCanvas || ui.mapCounts?.running || $('tab-remote').hidden || document.hidden) return false;
+  if (!ui.inputOn) return saved && !!savedPixels && !savedKey.endsWith('/gestures');
+  return ui.status === 'online' && (!ui.screenOn ||
+    ['activities','favorites','activity_commands','numpad','devices','settings'].includes(ui.state?.view));
+}
+
+function updateAutoSwipeControls() {
+  $('auto-swipe-open').disabled = !!autoSwipeRun || !autoSwipeAvailable();
+  $('auto-swipe-stop').hidden = !autoSwipeRun;
+  $('auto-swipe-start').disabled = $('auto-swipe-open').disabled;
+}
+
+function stopAutoSwipe(reason) {
+  const run = autoSwipeRun;
+  if (!run) return;
+  if (run.cancelContact) run.cancelContact();
+  autoSwipeRun = null;
+  clearTimeout(run.timer);
+  run.resume?.();
+  $('auto-swipe-status').textContent = reason || `Stopped after ${run.sent} of ${run.total} swipes`;
+  updateAutoSwipeControls();
+}
+
+function autoSwipeDelay(run, ms) {
+  return new Promise(resolve => {
+    run.resume = resolve;
+    run.timer = setTimeout(resolve, ms);
+  });
+}
+
+async function runAutoSwipe(name) {
+  const preset = autoSwipePresets[name];
+  if (!preset || autoSwipeRun || !autoSwipeAvailable()) return;
+  const run = autoSwipeRun = {id:Math.random().toString(36).slice(2), sent:0, total:preset.directions.length};
+  $('auto-swipe-menu').hidePopover();
+  updateAutoSwipeControls();
+  for (const direction of preset.directions) {
+    if (autoSwipeRun !== run || !autoSwipeAvailable()) break;
+    const canvas = screenCanvas;
+    const right = direction === 'right', down = direction === 'down';
+    const horizontal = right || direction === 'left';
+    const low = 0.17, high = 0.83;
+    const start = horizontal ? [right ? low : high, 0.54] : [0.5, down ? low : high];
+    const end = horizontal ? [right ? high : low, 0.54] : [0.5, down ? high : low];
+    const emit = (type, progress, buttons) => {
+      const {left, top, width, height} = canvas.getBoundingClientRect();
+      canvas.dispatchEvent(new PointerEvent(type, {
+        pointerId:AUTO_SWIPE_POINTER, pointerType:'mouse', button:0, buttons, bubbles:true, composed:true,
+        clientX:left + width * (start[0] + (end[0] - start[0]) * progress),
+        clientY:top + height * (start[1] + (end[1] - start[1]) * progress),
+      }));
+    };
+    run.cancelContact = () => emit('pointercancel', 0, 0);
+    emit('pointerdown', 0, 1);
+    for (const progress of [1/3, 2/3, 1]) {
+      await autoSwipeDelay(run, 30);
+      if (autoSwipeRun !== run || !autoSwipeAvailable() || canvas !== screenCanvas) break;
+      emit('pointermove', progress, 1);
+    }
+    if (autoSwipeRun !== run || !autoSwipeAvailable() || canvas !== screenCanvas) break;
+    emit('pointerup', 1, 0);
+    run.cancelContact = null;
+    run.sent++;
+    $('auto-swipe-status').textContent = `Swipe ${run.sent} of ${run.total}`;
+    if (run.sent < run.total) await autoSwipeDelay(run, preset.pace - 90);
+  }
+  if (autoSwipeRun !== run) return;
+  if (run.sent !== run.total) { stopAutoSwipe(); return; }
+  autoSwipeRun = null;
+  $('auto-swipe-status').textContent = `Sent ${run.sent} swipes`;
+  updateAutoSwipeControls();
 }
 
 // Listen before the shadow card. A sibling overlay may be hit instead of the canvas.
@@ -877,6 +1062,7 @@ function scrollLCD(ev) {
       ev.clientY < box.top || ev.clientY >= box.bottom) return;
   // A covering dialog or a different tab owns its own wheel events.
   if (!ev.composedPath().includes($('remote'))) return;
+  if (autoSwipeRun) stopAutoSwipe();
   ev.preventDefault();
   ev.stopPropagation();
   if (!canScrollLCD()) return;
@@ -914,7 +1100,7 @@ window.addEventListener('wheel', scrollLCD, { passive: false, capture: true });
 // its real duration, so a long press stays a long press) or a path of at most
 // 24 timed segments that keeps the drag's speed, including the final 60 ms
 // the remote uses for fling velocity, and any pause before you let go.
-function sendContact(pts, tUp) {
+function sendContact(pts, tUp, dragGap = 0, autoRun = null) {
   const [sx, sy, t0] = pts[0];
   const dur = Math.round(tUp - t0);
   let far = 0;
@@ -931,7 +1117,8 @@ function sendContact(pts, tUp) {
   if (seq[1] && seq[1][2] - t0 > 60) { // held still before moving
     seq.splice(1, 0, [sx, sy, seq[1][2] - 12]);
   }
-  const keep = simplify(seq, MAX_SEGMENTS);
+  const compact = shouldShortenSwipe(pts, dur);
+  const keep = simplify(seq, compact ? 8 : MAX_SEGMENTS);
   const points = [[keep[0][0], keep[0][1]]];
   let prevT = t0 + FRAME_MS, total = FRAME_MS;
   for (let i = 1; i < keep.length; i++) {
@@ -943,8 +1130,40 @@ function sendContact(pts, tUp) {
   }
   const a = keep[keep.length - 2], b = keep[keep.length - 1];
   const fast = Math.hypot(b[0] - a[0], b[1] - a[1]) / Math.max(1, b[2] - a[2]) > 0.5;
-  act({ kind: 'path', points, fling: fast });
+  if (compact) {
+    // The contact already happened in the window. Replaying all of its
+    // elapsed time after release makes a slow page swipe happen twice.
+    const tail = fast ? 0 : 60;
+    const scale = (180 - FRAME_MS - tail) / (total - FRAME_MS);
+    for (const point of points.slice(1)) point[2] = Math.max(1, Math.round(point[2] * scale));
+    if (tail) points.push([b[0], b[1], tail]);
+  }
+  act({ kind: 'path', points, fling: fast, auto_run:autoRun || undefined }, {
+    release: tUp, dragGap, contact_ms: dur,
+    autoRun,
+    replay_ms: FRAME_MS + points.slice(1).reduce((sum, point) => sum + point[2], 0),
+    speedX: (b[0] - a[0]) / Math.max(1, b[2] - a[2]),
+    speedY: (b[1] - a[1]) / Math.max(1, b[2] - a[2]),
+  });
   return 'path';
+}
+
+function shouldShortenSwipe(points, duration) {
+  if (!ui.inputOn || duration <= 240 || duration > MAX_MS ||
+      !['activities', 'activity_commands', 'favorites', 'numpad', 'devices'].includes(ui.state?.view)) return false;
+  const [sx, sy, start] = points[0], [x, y] = points.at(-1);
+  const dx = x - sx;
+  if (Math.abs(dx) < 40 || Math.abs(dx) <= 2 * Math.abs(y - sy)) return false;
+  const firstMove = points.find(([px, py]) => Math.hypot(px - sx, py - sy) >= 6);
+  if (firstMove[2] - start >= 350) return false; // a hold before movement may open a different UI
+  const direction = Math.sign(dx);
+  let furthest = 0;
+  for (const [px, py] of points) {
+    const travel = direction * (px - sx);
+    if (travel < furthest - 16 || Math.abs(py - sy) > Math.abs(dx) / 2) return false;
+    furthest = Math.max(furthest, travel);
+  }
+  return true;
 }
 
 // Douglas-Peucker on (x, y, time) with the end kept dense: the last ~72 ms of
@@ -1000,7 +1219,13 @@ function drawTrail(pts) {
 function clearTrail() { if (trailCanvas) trailCanvas.getContext('2d').clearRect(0, 0, W, H); }
 
 // ------------------------------------------------------------------ the screen: frames
-let frameFetching = false, frameWanted = 0;
+let frameFetching = false, frameWanted = 0, deferredFrame = 0;
+function requestFrame(seq, headerOnly) {
+  clearTimeout(deferredFrame);
+  if (headerOnly) deferredFrame = setTimeout(() => fetchFrame(seq), 300);
+  else fetchFrame(seq);
+}
+
 async function fetchFrame(seq) {
   frameWanted = Math.max(frameWanted, seq);
   if (frameFetching) return;
@@ -1010,17 +1235,29 @@ async function fetchFrame(seq) {
       const want = frameWanted;
       const r = await fetch(`/frame?t=${encodeURIComponent(TOKEN)}&seq=${want}`, { cache: 'no-store' });
       if (!r.ok) break;
-      const got = Number(r.headers.get('X-Frame-Seq')) || want;
+      const got = Number(r.headers.get('X-Frame-Seq'));
+      const through = Number(r.headers.get('X-Frame-Through'));
       const buf = await r.arrayBuffer();
+      if (got < want || buf.byteLength !== W * H * 2) break;
       if (got > ui.frameSeq) {
         ui.frameSeq = got;
+        ui.frameThrough = through;
         ui.lastFrame = new Uint16Array(buf);
-        if (!saved) drawFrame(ui.lastFrame);
-        if (ui.pred && got > ui.pred.seq0) endPred(null);
+        updateAutoSwipeControls();
+        if (!saved && !activePreview && !dragImg) {
+          drawFrame(ui.lastFrame);
+          markVerifiedCanvas();
+        }
+        reconcileActive();
+        paintActiveFrame();
+        completeSwipeTiming();
+        if (!activePreview && ui.pred && got >= frameWanted && got > ui.pred.seq0) endPred(null);
+        followSavedLCD();
       }
       if (got >= frameWanted) break;
     }
-  } finally { frameFetching = false; }
+  } catch { /* The next check or reconnect can retry. */ }
+  finally { frameFetching = false; }
 }
 
 const rgba = new ImageData(W, H);
@@ -1046,25 +1283,421 @@ function drawFrame(px) {
 }
 
 // ------------------------------------------------------------------ the screen: predicted pictures
-// After a tap, key or jump the bridge says what it expects: a page from the screen map
-// ('map'), or that it hasn't seen where this leads ('wait'). A drag is predicted here by
-// moving the last picture with the mouse. Any real picture newer than the guess replaces it.
+// Preview locally while the bridge runs the gesture. A settled, verified
+// watcher sample at or after the gesture's receipt restores the real LCD.
 const HEADER = 36;   // rows a drag leaves in place (status bar and page title)
 let dragImg = null, dragAxis = null, dragPeek = { left: null, right: null };
 
 function predictOn() { return ui.inputOn && !ui.mapCounts?.running && ui.settings.predict !== 'off'; }
+
+function markSwipePreview(id, kind, destination) {
+  const timing = swipeTiming;
+  if (!timing || timing.id !== id) return;
+  if (kind) timing.previewKind = kind;
+  if (destination) timing.expected = destination;
+  timing.previewUpdates++;
+  const now = performance.now();
+  timing.firstPreview ??= now;
+  timing.previewGap = Math.max(timing.previewGap || 0, now - (timing.lastPreview ?? now));
+  timing.lastPreview = now;
+}
+
+function markVerifiedCanvas() {
+  const timing = swipeTiming;
+  if (!timing?.gesture) return;
+  const through = lcd?.seq === ui.frameSeq ? Math.max(ui.frameThrough || 0, lcd.through) : ui.frameThrough;
+  if (!(through >= timing.gesture)) return;
+  timing.firstVerified ??= performance.now();
+}
+
+function completeSwipeTiming() {
+  const timing = swipeTiming;
+  if (!timing?.gesture || !lcd || lcd.through < timing.gesture) return;
+  if (lcd.on && (lcd.seq !== ui.frameSeq || dragImg)) return;
+  if (lcd.on) markVerifiedCanvas();
+  finishSwipeTiming(lcd.on ? 'settled' : 'screen off');
+}
+
+function finishSwipeTiming(outcome) {
+  const timing = swipeTiming;
+  if (!timing) return;
+  swipeTiming = null;
+  clearTimeout(timing.timeout);
+  const ms = value => value == null ? '—' : Math.round(value) + ' ms';
+  const sinceRelease = time => time == null ? null : time - timing.release;
+  const hold = timing.lastPreview == null || timing.firstVerified == null
+    ? null : timing.firstVerified - timing.lastPreview;
+  const text = [
+    `LCD ${timing.gesture ? '#' + timing.gesture : timing.id} ${timing.kind} · ${outcome}`,
+    `release → canvas: preview ${ms(sinceRelease(timing.firstPreview))}, verified ${ms(sinceRelease(timing.firstVerified))}`,
+    `last preview → verified ${ms(hold)}`,
+    `largest update gap: drag ${ms(timing.dragGap || null)}, preview ${ms(timing.previewGap || null)}`,
+    `release → receipt ${ms(sinceRelease(timing.receiptAt))}, end ${ms(performance.now() - timing.release)}`,
+  ].join(' · ');
+  const final = outcome === 'settled' ? lcd?.page : null;
+  const rounded = value => value == null ? null : Math.round(value);
+  const lcd_timing = {
+    n: timing.gesture ?? null, preview_id: timing.id, gesture: timing.kind, direction: timing.direction, outcome,
+    source: timing.source ?? null, expected: timing.expected ?? null, actual: final ?? null,
+    matched: timing.expected && final ? timing.expected === final : null,
+    preview: timing.previewKind ?? null, preview_updates: timing.previewUpdates,
+    contact_ms: timing.contact_ms ?? null, replay_ms: timing.replay_ms ?? null,
+    release_to_preview_ms: rounded(sinceRelease(timing.firstPreview)),
+    release_to_receipt_ms: rounded(sinceRelease(timing.receiptAt)),
+    release_to_verified_ms: rounded(sinceRelease(timing.firstVerified)),
+    last_preview_to_verified_ms: rounded(hold),
+    drag_gap_ms: rounded(timing.dragGap), preview_gap_ms: rounded(timing.previewGap),
+    elapsed_ms: rounded(performance.now() - timing.release),
+    auto_run: timing.autoRun ?? null,
+  };
+  post('/api/note', {level:'info', text, lcd_timing}).catch(() => {});
+}
+
+function showLCD(next) {
+  if (lcd?.revision >= next.revision) return;
+  const headerOnly = lcd?.content && next.content === lcd.content && next.page === lcd.page && next.through === lcd.through;
+  lcd = next;
+  const disputed = activePreview?.dependencies?.find(p => p.receipt === next.through && next.page && p.target !== next.page);
+  if (disputed) {
+    discardSwipeEdge(disputed);
+    activePreview.target = null;
+    activePreview.pixels = null;
+    activePreview.live = true;
+    if (!dragImg && next.seq === ui.frameSeq && ui.lastFrame) drawFrame(ui.lastFrame);
+  }
+  if (!activePreview && !sameSwipePage(swipeHistory.at(-1)?.to, next)) swipeHistory = [];
+  if (saved && !savedTouched && next.page) savedFollowing = true;
+  if (next.seq > ui.frameSeq) requestFrame(next.seq, headerOnly);
+  reconcileActive();
+  completeSwipeTiming();
+  followSavedLCD();
+  primeSwipePages();
+}
+
+function primeSwipePages() {
+  const page = lcd?.page;
+  if (!predictOn() || !page || page === neighborPage) return;
+  neighborPage = page;
+  warmSwipePages(page, settingsScope(page) ? 3 : 6);
+  const theme = page.split('|', 1)[0];
+  if (typeof DecompressionStream !== 'function' || swipeMapTheme === theme) return;
+  swipeMapTheme = theme;
+  const revision = modeRevision;
+  const request = ++swipeMapRevision;
+  get('/api/map/swipes').then(async ({edges, frames}) => {
+    const pictures = new Map();
+    await Promise.all(Object.entries(frames).map(async ([key, frame]) => {
+      const compressed = Uint8Array.from(atob(frame), c => c.charCodeAt(0));
+      const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream('deflate'));
+      const buf = await new Response(stream).arrayBuffer();
+      if (buf.byteLength === W * H * 2) pictures.set(key, new Uint16Array(buf));
+    }));
+    if (modeRevision !== revision || swipeMapRevision !== request) return;
+    for (const [from, direction, target] of edges) {
+      const pixels = pictures.get(target);
+      if (!pixels) continue;
+      if (!swipeCache.has(from)) swipeCache.set(from, {depth:0, targets:{}});
+      swipeCache.get(from).targets[direction] ??= {page:target, pixels};
+    }
+  }).catch(() => {
+    if (modeRevision === revision && swipeMapRevision === request) swipeMapTheme = null;
+  });
+}
+
+function warmSwipePages(page, depth) {
+  if (!page || depth <= 0) return;
+  const existing = swipeCache.get(page);
+  if (existing) {
+    if (existing.depth < depth) {
+      existing.depth = depth;
+      for (const target of Object.values(existing.targets)) warmSwipePages(target.page, depth - 1);
+    }
+    return existing;
+  }
+  if (swipeCache.size >= 120) swipeCache.delete(swipeCache.keys().next().value);
+  const pages = {depth, targets:{}, loading:{}};
+  swipeCache.set(page, pages);
+  const directions = verticalPageSwipes(page) ? ['left', 'right', 'up', 'down'] : ['left', 'right'];
+  for (const direction of directions) {
+    pages.loading[direction] = fetch(`/peek?t=${encodeURIComponent(TOKEN)}&dir=${direction}&chain=1&page=${encodeURIComponent(page)}`, {cache:'no-store'})
+      .then(async r => {
+        if (!r.ok) return;
+        const buf = await r.arrayBuffer();
+        const key = r.headers.get('X-Page');
+        if (buf.byteLength !== W * H * 2 || !key || swipeCache.get(page) !== pages) return;
+        const target = decodeURIComponent(key);
+        pages.targets[direction] = {page:target, pixels:new Uint16Array(buf)};
+        warmSwipePages(target, pages.depth - 1);
+      }).catch(() => {});
+  }
+  return pages;
+}
+
+function settingsScope(page) {
+  return page?.match(/^[^|]+\|settings\/[^/]+/)?.[0];
+}
+
+function verticalPageSwipes(page) {
+  return !!(settingsScope(page) || page?.match(/\|activities\/grid\d+\/list0$/));
+}
+
+function rememberSettingsParent(from, to) {
+  const origin = settingsScope(from.page), child = settingsScope(to.page);
+  if (!origin || !child || origin === child) return;
+  const childName = child.split('/').at(-1);
+  const parent = {
+    factory_reset:'system', reboot:'system', ir_learn:'system', suspend:'power',
+    theme_schedule:'display', theme_picker:'theme_schedule', theme_times:'theme_schedule',
+    preferences:'categories', display:'categories', controls:'categories',
+    power:'categories', system:'categories', update:'categories',
+  }[childName];
+  if (parent && origin === child.replace(/[^/]+$/, parent)) settingsParents.set(child, from);
+}
+
+function sameSwipePage(a, b) {
+  return !!(a && b?.page && a.page === b.page && a.content === b.content);
+}
+
+function swipePageId(page) {
+  return JSON.stringify([page.page, page.content]);
+}
+
+function backSwipe() {
+  const edge = swipeHistory.at(-1);
+  return sameSwipePage(edge?.to, lcd) ? edge : null;
+}
+
+function hasVerifiedSource(preview = activePreview) {
+  return !!(lcd?.page && lcd.seq === ui.frameSeq &&
+    (!preview || preview.receipt && lcd.through >= preview.receipt));
+}
+
+function swipeDestination(direction, preview = activePreview) {
+  const page = !hasVerifiedSource(preview) && preview?.target ? preview.target : lcd?.page;
+  if (!page) return null;
+  if (page !== lcd?.page) return swipeCache.get(page)?.targets[direction];
+  if (direction === 'right') {
+    return verifiedRight.get(swipePageId(lcd)) || settingsParents.get(settingsScope(lcd.page)) ||
+      backSwipe()?.from || swipeCache.get(lcd.page)?.targets.right;
+  }
+  return swipeCache.get(lcd.page)?.targets[direction];
+}
+
+function previewAction(action) {
+  const previous = activePreview;
+  const verifiedSource = hasVerifiedSource();
+  activePreview = null;
+  if (!predictOn() || !screenCanvas || !ui.screenOn) return;
+  const p = activePreview = {id: action.preview_id};
+  startPred({id: p.id, kind:'wait', label:'handset'});
+  const sourcePage = (!verifiedSource && previous?.target) || lcd?.page;
+  const settings = settingsScope(sourcePage);
+  const origin = verifiedSource
+    ? {page:lcd.page, content:lcd.content, pixels:ui.lastFrame} : null;
+  if (settings && origin && (action.kind === 'tap' && action.ms < 450 ||
+      action.kind === 'key' && action.code === 352)) p.settingsOrigin = origin;
+  if (action.kind === 'tap' && trailCanvas) drawRing(action.x, action.y);
+  if (action.kind !== 'path' || !ui.lastFrame) return;
+  const first = action.points[0], last = action.points.at(-1);
+  const dx = last[0] - first[0], dy = last[1] - first[1];
+  const sideways = Math.abs(dx) >= 40 && Math.abs(dx) > 2 * Math.abs(dy);
+  const vertical = verticalPageSwipes(sourcePage) && Math.abs(dy) >= 40 && Math.abs(dy) > 2 * Math.abs(dx);
+  const dir = sideways ? (dx < 0 ? 'left' : 'right') : vertical ? (dy < 0 ? 'up' : 'down') : null;
+  if (dir && swipeTiming?.id === p.id) {
+    const distance = sideways ? dx : dy;
+    const velocity = sideways ? swipeTiming.speedX : swipeTiming.speedY;
+    p.motion = {axis:sideways ? 'x' : 'y', distance, speed:(velocity || 0) * Math.sign(distance)};
+  }
+  const destination = dir ? swipeDestination(dir, previous) : null;
+  if (sideways && origin) {
+    p.origin = origin;
+    p.reverse = dir === 'right' ? backSwipe() : null;
+  }
+  p.back = sideways && dir === 'right';
+  p.sourcePage = sourcePage;
+  p.direction = dir;
+  if (swipeTiming?.id === p.id) swipeTiming.source = sourcePage;
+  p.sourcePixels = (!verifiedSource && previous?.pixels) || ui.lastFrame;
+  if (!verifiedSource && previous) p.dependencies = [...(previous.dependencies || []), previous];
+  if (destination) {
+    showSwipeDestination(p, destination);
+  } else {
+    if (!dragImg) dragStart();
+    const image = dragImg;
+    const axis = dragAxis || (Math.abs(dx) > Math.abs(dy) ? 'x' : 'y');
+    const offset = axis === 'x' ? dx / 3 : verticalPageSwipes(sourcePage) ? dy / 3 : dy;
+    dragEnd();
+    startPred({id:p.id, kind:'drag'});
+    if (image) settleDrag(p, image, axis, offset);
+    if (dir && p.sourcePage) {
+      const pages = warmSwipePages(p.sourcePage, 2);
+      pages?.loading?.[dir]?.then(() => {
+        const target = pages.targets[dir];
+        if (target && activePreview === p && !p.live && !p.interrupted && !p.pixels) showSwipeDestination(p, target);
+      });
+    }
+  }
+}
+
+function showSwipeDestination(preview, destination) {
+  preview.target = destination.page;
+  warmSwipePages(preview.target, 2);
+  const staysOnPage = destination.page === preview.sourcePage;
+  preview.pixels = (staysOnPage ? preview.sourcePixels : destination.pixels).slice();
+  copySwipeStatus(preview.pixels);
+  startPred({id:preview.id, kind:'map', label:staysOnPage ? 'current page' : 'adjacent page',
+    previewDone: !preview.motion || staysOnPage});
+  if (preview.motion && !staysOnPage) {
+    slideToPreview(preview, preview.motion.axis, preview.motion.distance, destination.page);
+  } else {
+    drawFrame(preview.pixels);
+    markSwipePreview(preview.id, staysOnPage ? 'page boundary' : 'map', destination.page);
+  }
+}
+
+function slideToPreview(preview, axis, displacement, page) {
+  const source = dragCanvas(preview.sourcePixels || ui.lastFrame);
+  const target = dragCanvas(preview.pixels);
+  const span = axis === 'x' ? W : H - HEADER;
+  const distance = Math.min(span, Math.abs(displacement));
+  const start = performance.now();
+  const speed = Math.max(0.95, Math.min(3, preview.motion?.speed || 0));
+  const duration = Math.max(28, Math.min(190, (span - distance) / speed));
+  function tick(now) {
+    if (activePreview !== preview || preview.live || preview.interrupted) return;
+    const progress = Math.min(1, Math.max(0, (now - start) / duration));
+    const offset = (distance + (span - distance) * progress) * Math.sign(displacement);
+    if (progress === 1) {
+      drawFrame(preview.pixels);
+      if (ui.pred?.id === preview.id) {
+        ui.pred.previewDone = true;
+        tickPred();
+      }
+    } else paintDrag(source, axis, offset, target);
+    markSwipePreview(preview.id, 'slide', page);
+    if (progress < 1) requestAnimationFrame(tick);
+  }
+  tick(start);
+}
+
+function settleDrag(preview, image, axis, offset) {
+  const start = performance.now();
+  // Return the source page promptly when no destination can be drawn yet.
+  const duration = 150;
+  paintDrag(image, axis, offset);
+  markSwipePreview(preview.id, 'motion');
+  function tick(now) {
+    if (activePreview !== preview || preview.live || preview.interrupted || preview.pixels || dragImg) return;
+    const remaining = 1 - Math.min(1, Math.max(0, (now - start) / duration));
+    paintDrag(image, axis, offset * remaining * (0.65 + 0.35 * remaining));
+    markSwipePreview(preview.id);
+    if (remaining) requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+}
+
+function paintActiveFrame() {
+  const p = activePreview;
+  if (!p?.receipt || !(ui.frameThrough >= p.receipt) || !ui.lastFrame || dragImg || p.target) return;
+  p.live = true;
+  drawFrame(ui.lastFrame);
+  markVerifiedCanvas();
+}
+
+function finishActive(info) {
+  activePreview = null;
+  dragImg = null;
+  if (!saved && ui.lastFrame) drawFrame(ui.lastFrame);
+  endPred(info);
+}
+
+function reconcileActive() {
+  const p = activePreview;
+  if (!p?.receipt || !lcd || lcd.through < p.receipt) return;
+  if (lcd.on && (!lcd.seq || lcd.seq !== ui.frameSeq)) return;
+  if (!p.reconciled) {
+    p.reconciled = true;
+    rememberVerifiedSwipe(p);
+  }
+  if (p.interrupted && dragImg) return;
+  finishActive({label: lcd.on ? null : 'screen off'});
+}
+
+function rememberVerifiedSwipe(p) {
+  if (p.target && p.target !== lcd.page && lcd.through === p.receipt) {
+    discardSwipeEdge(p);
+  }
+  if (p.settingsOrigin && lcd.through === p.receipt) rememberSettingsParent(p.settingsOrigin, lcd);
+  if (p.origin && lcd.through === p.receipt && lcd.page && lcd.page !== p.origin.page) {
+    const to = {page:lcd.page, content:lcd.content, pixels:ui.lastFrame};
+    if (p.back) {
+      const source = swipePageId(p.origin);
+      verifiedRight.delete(source);
+      verifiedRight.set(source, to);
+      if (verifiedRight.size > 12) verifiedRight.delete(verifiedRight.keys().next().value);
+      if (p.reverse && sameSwipePage(p.reverse.from, to)) swipeHistory.pop();
+      else swipeHistory = [];
+    } else {
+      if (!sameSwipePage(swipeHistory.at(-1)?.to, p.origin)) swipeHistory = [];
+      swipeHistory.push({from:p.origin, to:{page:to.page, content:to.content}});
+      if (swipeHistory.length > 12) swipeHistory.shift();
+    }
+  } else if (!(p.origin && sameSwipePage(p.origin, lcd))) {
+    swipeHistory = [];
+  }
+}
+
+function discardSwipeEdge(preview) {
+  const cached = swipeCache.get(preview.sourcePage);
+  if (cached?.targets[preview.direction]?.page === preview.target) {
+    delete cached.targets[preview.direction];
+    swipeMapRevision++;
+  }
+}
+
+function activeReceipt(row) {
+  if (autoSwipeRun && row.auto_run === autoSwipeRun.id && !row.accepted) {
+    stopAutoSwipe(row.detail || 'Auto swipe stopped after an input was refused.');
+  }
+  const dependency = activePreview?.dependencies?.find(p => p.id === row.preview_id);
+  if (dependency) {
+    dependency.receipt = row.n;
+    if (!row.accepted) finishActive({cancelled:true});
+  }
+  if (swipeTiming && row.preview_id === swipeTiming.id) {
+    swipeTiming.gesture = row.n;
+    swipeTiming.receiptAt = performance.now();
+    if (!row.accepted) finishSwipeTiming(row.status || 'refused');
+  }
+  if (activePreview && activePreview.id === row.preview_id) {
+    if (!row.accepted) finishActive({cancelled:true});
+    else {
+      activePreview.receipt = row.n;
+      reconcileActive();
+      paintActiveFrame();
+    }
+  }
+  completeSwipeTiming();
+}
 
 function startPred(p) {
   ui.pred = { ...p, t0: performance.now(), seq0: ui.frameSeq };
   showPredMark();
   clearTimeout(startPred.safety);
   const id = ui.pred.id;
-  startPred.safety = setTimeout(() => { if (ui.pred && ui.pred.id === id) { if (ui.lastFrame) drawFrame(ui.lastFrame); endPred(null, true); } }, 8000);
+  startPred.safety = setTimeout(() => {
+    if (ui.pred?.id !== id) return;
+    if (activePreview?.id === id && activePreview.pixels) return;
+    activePreview = null;
+    if (ui.lastFrame) drawFrame(ui.lastFrame);
+    endPred(null, true);
+  }, 12000);
 }
 
 function endPred(info, gaveUp) {
   const p = ui.pred;
   if (!p) return;
+  clearTimeout(startPred.safety);
   ui.pred = null;
   clearTrail();
   showPredMark();
@@ -1098,7 +1731,7 @@ function tickPred() {
   const p = ui.pred;
   if (!p) return;
   const ms = Math.round(performance.now() - p.t0);
-  $('pred-text').textContent = p.kind === 'map' ? `predicted ${p.label} (map) · ${ms} ms`
+  $('pred-text').textContent = p.kind === 'map' ? `Preview · ${p.label}${p.previewDone ? '' : ` · ${ms} ms`}`
     : p.kind === 'drag' ? `predicted (drag) · ${ms} ms`
     : `waiting · ${p.label} · ${ms} ms`;
 }
@@ -1106,7 +1739,13 @@ setInterval(tickPred, 100);
 
 async function onPredict(p) {
   if (!predictOn() || !screenCanvas) return;
-  startPred(p);
+  const local = activePreview;
+  if (p.preview_id) {
+    if (!local || local.id !== p.preview_id || local.back || local.live || local.pixels || p.kind !== 'map') return;
+  } else {
+    if (local) return;
+    startPred(p);
+  }
   if (p.kind === 'wait') {
     if (p.at) drawRing(p.at[0], p.at[1]);
     return;
@@ -1115,12 +1754,25 @@ async function onPredict(p) {
     const r = await fetch(`/predicted?t=${encodeURIComponent(TOKEN)}&id=${p.id}`, { cache: 'no-store' });
     if (!r.ok) return;
     const buf = await r.arrayBuffer();
-    if (ui.pred && ui.pred.id === p.id) drawFrame(new Uint16Array(buf));
+    if (buf.byteLength !== W * H * 2) return;
+    if (p.preview_id && activePreview === local && ui.pred?.id === local.id && !local.live && !dragImg) {
+      local.target = p.page;
+      local.pixels = new Uint16Array(buf);
+      if (local.motion) {
+        if (ui.lastFrame) copySwipeStatus(local.pixels);
+        slideToPreview(local, local.motion.axis, local.motion.distance, p.page);
+      }
+      else {
+        drawFrame(local.pixels);
+        markSwipePreview(local.id, 'mapped', p.page);
+      }
+      startPred({id:local.id, kind:'map', label:p.label});
+    } else if (!p.preview_id && ui.pred?.id === p.id) drawFrame(new Uint16Array(buf));
   } catch { /* the real picture is on its way anyway */ }
 }
 
 function onPredictEnd(info) {
-  if (!ui.inputOn) return;
+  if (!ui.inputOn || activePreview) return;
   // id 0: the bridge's answer to an action the window guessed itself (a drag).
   if (!ui.pred || !(ui.pred.id === info.id || (info.id === 0 && ui.pred.kind === 'drag'))) return;
   // An unchanged picture needs no extra timer. A pending download ends
@@ -1139,25 +1791,27 @@ function drawRing(x, y) {
   g.beginPath(); g.arc(x + 0.5, y + 0.5, 19, 0, 7); g.stroke();
 }
 
+function dragCanvas(pixels) {
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  canvas.getContext('2d').putImageData(toRgba(pixels), 0, 0);
+  return canvas;
+}
+
 function dragStart() {
   dragImg = null; dragAxis = null;
   if (!predictOn() || !ui.lastFrame || !ui.screenOn) return;
-  dragImg = document.createElement('canvas');
-  dragImg.width = W; dragImg.height = H;
-  dragImg.getContext('2d').putImageData(toRgba(ui.lastFrame), 0, 0);
-  // The pages a sideways swipe led to last time, so they can slide in beside this one.
-  dragPeek = { left: null, right: null };
-  const mine = dragImg;
-  for (const dir of ['left', 'right']) {
-    fetch(`/peek?t=${encodeURIComponent(TOKEN)}&dir=${dir}`, { cache: 'no-store' })
-      .then((r) => (r.ok ? r.arrayBuffer() : null))
-      .then((buf) => {
-        if (!buf || dragImg !== mine) return;
-        const c = document.createElement('canvas');
-        c.width = W; c.height = H;
-        c.getContext('2d').putImageData(toRgba(new Uint16Array(buf)), 0, 0);
-        dragPeek[dir] = c;
-      }).catch(() => {});
+  const source = hasVerifiedSource();
+  dragImg = dragCanvas((!source && activePreview?.pixels) || ui.lastFrame);
+  // Known destinations can slide in beside the page during the gesture.
+  dragPeek = {};
+  const page = source ? lcd?.page : activePreview?.target || lcd?.page;
+  const directions = verticalPageSwipes(page) ? ['left', 'right', 'up', 'down'] : ['left', 'right'];
+  for (const dir of directions) {
+    const pixels = swipeDestination(dir)?.pixels;
+    if (!pixels) continue;
+    dragPeek[dir] = dragCanvas(pixels);
   }
 }
 
@@ -1166,27 +1820,58 @@ function dragMove(pts) {
   const [sx, sy] = pts[0], [x, y] = pts[pts.length - 1];
   const dx = x - sx, dy = y - sy;
   if (!dragAxis) { if (Math.hypot(dx, dy) < 5) return; dragAxis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y'; }
+  const vertical = dragAxis === 'y';
+  const next = vertical ? (dy < 0 ? dragPeek.up : dragPeek.down) : (dx < 0 ? dragPeek.left : dragPeek.right);
+  const page = hasVerifiedSource() ? lcd?.page : activePreview?.target || lcd?.page;
+  const offset = vertical ? (next || !verticalPageSwipes(page) ? dy : dy / 3) : next ? dx : dx / 3;
+  paintDrag(dragImg, dragAxis, offset, next);
+  return true;
+}
+
+function paintDrag(image, axis, offset, next) {
   const g = screenCanvas.getContext('2d');
-  g.drawImage(dragImg, 0, 0);
+  if (axis === 'x' && next) {
+    // Only the page bodies slide. A single, complete header prevents a
+    // clipped clock or title from wrapping around at the join.
+    const distance = Math.min(W, Math.round(Math.abs(offset)));
+    const rest = W - distance;
+    const incoming = distance >= rest;
+    g.drawImage(incoming ? next : image, 0, 0, W, HEADER, 0, 0, W, HEADER);
+    if (rest) g.drawImage(image, offset < 0 ? distance : 0, HEADER, rest, H - HEADER,
+                          offset < 0 ? 0 : distance, HEADER, rest, H - HEADER);
+    if (distance) g.drawImage(next, offset < 0 ? 0 : rest, HEADER, distance, H - HEADER,
+                              offset < 0 ? rest : 0, HEADER, distance, H - HEADER);
+    if (incoming) g.drawImage(image, 160, 0, W - 160, 30, 160, 0, W - 160, 30);
+    return;
+  }
+  g.drawImage(image, 0, 0);
+  if (!offset) return;
   g.save();
   g.beginPath(); g.rect(0, HEADER, W, H - HEADER); g.clip();
   g.fillStyle = '#000'; g.fillRect(0, HEADER, W, H - HEADER);
-  if (dragAxis === 'y') g.drawImage(dragImg, 0, HEADER, W, H - HEADER, 0, HEADER + dy, W, H - HEADER);
+  if (axis === 'y') {
+    const height = H - HEADER;
+    offset = Math.max(-height, Math.min(height, Math.round(offset)));
+    g.drawImage(image, 0, HEADER, W, height, 0, HEADER + offset, W, height);
+    if (next) g.drawImage(next, 0, HEADER, W, height, 0, HEADER + offset + (offset < 0 ? height : -height), W, height);
+  }
   else {
-    g.drawImage(dragImg, 0, HEADER, W, H - HEADER, dx, HEADER, W, H - HEADER);
-    // Swiping left brings in the page to the right, and the other way round.
-    const next = dx < 0 ? dragPeek.left : dragPeek.right;
-    if (next) g.drawImage(next, 0, HEADER, W, H - HEADER, dx < 0 ? W + dx : dx - W, HEADER, W, H - HEADER);
+    g.drawImage(image, 0, HEADER, W, H - HEADER, offset, HEADER, W, H - HEADER);
   }
   g.restore();
 }
 
-function dragEnd(sent) {
+function copySwipeStatus(pixels) {
+  for (let y = 0; y < 30; y++) {
+    const start = y * W + 160;
+    pixels.set(ui.lastFrame.subarray(start, (y + 1) * W), start);
+  }
+}
+
+function dragEnd() {
   const moved = !!dragImg && !!dragAxis;
   dragImg = null; dragAxis = null; dragPeek = { left: null, right: null };
-  if (!moved) return;
-  if (sent) startPred({ id: -Date.now(), kind: 'drag', label: 'drag' });
-  else if (ui.lastFrame) drawFrame(ui.lastFrame);
+  if (moved && !activePreview && ui.lastFrame) drawFrame(ui.lastFrame);
 }
 
 // The 950's USB interrupt rate, measured on the remote, and the apps on this PC that can cause a
@@ -1209,6 +1894,7 @@ function showLoad() {
 
 function setScreenOn(on) {
   ui.screenOn = on;
+  updateAutoSwipeControls();
   const mapping = !!ui.mapCounts?.running;
   if (overlay) {
     overlay.textContent = ui.inputOn ? 'Screen off. Click to wake.' : 'Safe · Live screen off.';
@@ -1277,6 +1963,16 @@ function addGesture(row) {
 }
 
 function showStatus(status, detail) {
+  const lost = status !== 'online' && ui.status === 'online';
+  if (lost) {
+    finishSwipeTiming('disconnected');
+    connectionRevision++;
+    if (activePreview) finishActive({cancelled:true});
+    lcd = null;
+    clearTimeout(deferredFrame);
+    ui.activity = null;
+    neighborPage = null;
+  }
   ui.status = status;
   const b = $('banner');
   const titles = { online: 'Connected', connecting: 'Connecting…', offline: 'Not connected', helper: 'View only: input helper missing',
@@ -1284,6 +1980,7 @@ function showStatus(status, detail) {
   $('banner-title').textContent = titles[status] || status;
   $('banner-detail').textContent = detail || '';
   b.className = 'banner ' + (status === 'online' ? 'online' : ['connecting', 'viewonly', 'helper', 'hostkey'].includes(status) ? 'warn' : 'bad');
+  if (lost && ui.inputOn) changeView(false);
   setScreenOn(ui.screenOn);
 }
 
@@ -1329,10 +2026,11 @@ function showHello(h) {
 
 function showState(st) {
   ui.state = st;
+  if ('lcd_activity' in st) ui.activity = st.lcd_activity;
   setScreenOn(!!st.screen_on);
   if (saved) {
     $('m-screen-sub').textContent = 'Safe · Cached';
-    $('view-now').textContent = '';
+    $('view-now').textContent = ui.activity ? `Handset activity · ${ui.activity.name}` : '';
     return;
   }
   $('m-screen-sub').textContent = !st.screen_on ? 'screen blanked' : st.busy ? 'busy' : st.settled ? 'settled' : 'moving';
@@ -1340,6 +2038,7 @@ function showState(st) {
   if (st.view === 'settings') where += ` › ${st.settings_page}`;
   if (st.menu) where += ' › menu';
   $('view-now').textContent = where ? `Current screen · ${where.replace(/[-_]/g, ' ').replace(/^./, (c) => c.toUpperCase())}` : '';
+  if (ui.activity) $('view-now').textContent += ` · ${ui.activity.name}`;
 }
 
 function pressed(id, on) { $(id).setAttribute('aria-pressed', on ? 'true' : 'false'); }
@@ -1348,6 +2047,7 @@ function applySettings(s) {
   if (s.settings) {
     const bodyChanged = s.settings.body !== ui.settings.body || s.settings.buttons !== ui.settings.buttons;
     ui.settings = { ...ui.settings, ...s.settings };
+    if (ui.settings.predict === 'off' && activePreview) finishActive({cancelled:true});
     showShotSettings();
     for (const seg of document.querySelectorAll('.seg[data-setting]')) {
       for (const b of seg.querySelectorAll('button')) pressed(b.id || (b.id = `seg-${seg.dataset.setting}-${b.dataset.v}`), ui.settings[seg.dataset.setting] === b.dataset.v);
@@ -1366,6 +2066,7 @@ function applySettings(s) {
     $('input-mode').textContent = ui.inputOn ? 'Active' : 'Safe';
     $('sw-input').disabled = ui.switching || !!ui.mapCounts?.running;
     if (changed) changeView(!ui.inputOn && hasCache(ui.mapCounts));
+    else primeSwipePages();
   }
 }
 
@@ -1385,6 +2086,7 @@ setInterval(frameAge, 500);
 // ------------------------------------------------------------------ events from the bridge
 function connectEvents() {
   const es = new EventSource(`/events?t=${encodeURIComponent(TOKEN)}`);
+  es.addEventListener('error', () => showStatus('connecting', 'Reconnecting to the local bridge…'));
   es.addEventListener('snapshot', (e) => {
     const s = JSON.parse(e.data);
     ui.defaultShotsDir = s.default_shots_dir;
@@ -1400,15 +2102,17 @@ function connectEvents() {
       if (s.hello?.ui_md5) ui.uiMd5 = s.hello.ui_md5;
       markGo();
     }
+    showStatus(s.status, '');
+    if (s.lcd) showLCD(s.lcd);
     ui.inputEpoch = s.input_epoch;
     applySettings({ settings: s.settings, keep_awake: s.keep_awake, input_on: s.input_on, input_epoch: s.input_epoch });
     if (s.map) updateMap(s.map, true);
     showPredMark();
     ui.loadApps = s.pc_load || []; ui.irq = s.irq_s; ui.irqHigh = s.irq_high; showLoad();
-    showStatus(s.status, '');
     refreshBackups();
     showHello(s.hello);
     if (s.state) showState(s.state);
+    showActivity(s.activity);
     if (s.frame) { ui.frameMeta = s.frame; fetchFrame(s.frame.seq); }
     fetch(`/api/gh?t=${encodeURIComponent(TOKEN)}`).then((r) => r.json()).then((v) => ghEvent('view', v)).catch(() => {});
   });
@@ -1421,8 +2125,17 @@ function connectEvents() {
   });
   es.addEventListener('state', (e) => showState(JSON.parse(e.data)));
   es.addEventListener('screen', (e) => setScreenOn(JSON.parse(e.data).on));
-  es.addEventListener('frame', (e) => { const m = JSON.parse(e.data); ui.frameMeta = m; frameAge(); fetchFrame(m.seq); });
-  es.addEventListener('receipt', (e) => { const r = JSON.parse(e.data); addGesture(r); goReceipt(r); });
+  es.addEventListener('frame', (e) => {
+    const m = JSON.parse(e.data);
+    if (m.seq < ui.frameMeta?.seq) return;
+    const headerOnly = ui.frameMeta?.content && m.content === ui.frameMeta.content;
+    ui.frameMeta = m;
+    frameAge();
+    requestFrame(m.seq, headerOnly);
+  });
+  es.addEventListener('lcd', (e) => showLCD(JSON.parse(e.data)));
+  es.addEventListener('activity', (e) => showActivity(JSON.parse(e.data)));
+  es.addEventListener('receipt', (e) => { const r = JSON.parse(e.data); activeReceipt(r); addGesture(r); goReceipt(r); });
   es.addEventListener('predict', (e) => onPredict(JSON.parse(e.data)));
   es.addEventListener('predict_end', (e) => onPredictEnd(JSON.parse(e.data)));
   es.addEventListener('map', (e) => updateMap(JSON.parse(e.data)));
@@ -1489,6 +2202,8 @@ $('sw-input').onclick = async () => {
 };
 $('sw-awake').onclick = () => setSetting('keep_awake', !ui.keepAwake);
 $('b-wake').onclick = () => act({ kind: 'wake' });
+$('auto-swipe-start').onclick = () => runAutoSwipe($('auto-swipe-preset').value);
+$('auto-swipe-stop').onclick = () => stopAutoSwipe();
 $('b-reconnect').onclick = () => post('/api/reconnect').catch((e) => log('error', e.message));
 // Help on hover and keyboard focus. Screen readers use the same text.
 const controls = $('tab-remote');
@@ -1913,6 +2628,7 @@ resizeHistory(pageList, 'cached pages', mapPanel);
 
 // ------------------------------------------------------------------ tabs
 function selectTab(name) {
+  if (name !== 'remote') stopAutoSwipe();
   $('jump-menu').hidePopover();
   shotMenu.hidePopover();
   if ($('controls-keys').matches(':popover-open')) $('controls-keys').hidePopover();
@@ -1925,6 +2641,7 @@ function selectTab(name) {
   document.body.dataset.tab = name;
   for (const b of document.querySelectorAll('.tabs [data-tab]')) b.setAttribute('aria-selected', b.dataset.tab === name ? 'true' : 'false');
   $('tab-remote').hidden = name !== 'remote';
+  updateAutoSwipeControls();
   $('tab-github').hidden = name !== 'github';
   $('tab-backups').hidden = name !== 'backups';
   $('tab-setup').hidden = name !== 'setup';
@@ -1979,6 +2696,10 @@ addEventListener('keyup', (e) => {
   if (saved && k.startsWith('Arrow')) return;
   sendKey(KB[k], ms);
 });
-document.addEventListener('visibilitychange', () => setSetting('visible', !document.hidden));
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopAutoSwipe();
+  updateAutoSwipeControls();
+  setSetting('visible', !document.hidden);
+});
 
 connectEvents();

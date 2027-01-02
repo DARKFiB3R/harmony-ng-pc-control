@@ -7,6 +7,7 @@ import struct
 import time
 import unittest
 import zlib
+from unittest.mock import patch
 
 import github_watch as gw
 import lzo1x
@@ -329,6 +330,50 @@ class BusyState(unittest.TestCase):
         self.assertFalse(inp.closed)
         self.assertGreaterEqual(ctl.busy_streak, 1)
 
+    def test_verified_lcd_tracks_external_navigation_and_ignores_torn_capture(self):
+        ctl = self.controller()
+        pages = []
+        ctl.bus.publish = lambda topic, data: pages.append((topic, data))
+        now = pc.time.monotonic()
+        screen = bytes(pc.FRAME_BYTES)
+        stamp = pc.hashlib.md5(screen).hexdigest()
+        home = 'S {"screen_on":true,"settled":true,"view":"activities","selected_activity":0}'
+        devices = 'S {"screen_on":true,"settled":true,"view":"devices"}'
+        ctl.apply_screen_check(home, (stamp, "0", screen, now, now), False, 1, 480, now)
+        first = ctl.lcd
+        self.assertEqual(first["page"], "theme|activities/grid0/list0")
+        header = bytearray(screen)
+        header[24 * 2] = 12
+        digest = pc.hashlib.md5(header).hexdigest()
+        with patch.object(pc.threading, "Timer"):
+            ctl.apply_screen_check(devices, (digest, "torn", header, now, now), False, 1, 480, now)
+        self.assertIs(ctl.lcd, first)
+        self.assertEqual(ctl.frame_hash, stamp)
+        ctl.apply_screen_check(devices, (digest, "0", header, now, now), False, 1, 480, now)
+        self.assertEqual(ctl.lcd["page"], "theme|devices/list0")
+        self.assertEqual(ctl.lcd["content"], first["content"])
+        self.assertEqual(ctl.lcd["through"], first["through"])  # no PC gesture
+        ctl.gesture_no += 1
+        ctl.apply_screen_check(devices, None, True, 0, 480, now)
+        self.assertEqual(ctl.lcd["seq"], first["seq"] + 1)
+        self.assertEqual(ctl.lcd["through"], 1)  # unchanged, verified after the gesture
+        self.assertEqual([k for k, _ in pages].count("frame"), 2)
+
+    def test_screen_sample_started_before_a_gesture_is_discarded(self):
+        ctl = self.controller()
+        ctl.scr = FakeChannel(['S {"screen_on":true,"settled":true,"view":"settings"}', "@@END"])
+        send = ctl.scr.send
+
+        def overlap(command):
+            send(command)
+            ctl.perform({"kind": "wake"})
+
+        ctl.scr.send = overlap
+        with patch.object(ctl, "_perform"):
+            ctl.check_screen()
+        self.assertIsNone(ctl.state)
+        self.assertIsNone(ctl.lcd)
+
 
 class ScreenMapRules(unittest.TestCase):
     ST = {"screen_on": True, "settled": True, "busy": False, "view": "devices", "settings_page": "categories",
@@ -443,6 +488,64 @@ class Predictions(unittest.TestCase):
         ctl.state = dict(ScreenMapRules.ST, view="activities")
         self.assertEqual(ctl.peek("left")[sm.W * 2 * 100], 0x22)       # below the status bar: the stored Numpad page
         self.assertIsNone(ctl.peek("right"))
+        self.assertIsNone(ctl.peek("up"))
+
+    def test_back_swipe_does_not_offer_a_learned_favorites_picture(self):
+        ctl = self.controller()
+        source = ctl.pkey(ctl.state)
+        favorites = "theme|favorites/act2/list0"
+        ctl.map.learn_page(favorites, "Favorites", ctl.frame)
+        ctl.map.learn_move(source, "swipe:right", favorites)
+        self.assertEqual(ctl.map.predict(source, "swipe:right")[0], favorites)
+        ctl.start_prediction({"kind": "path", "points": [[40, 160], [200, 160, 60]]})
+        self.assertIsNone(ctl.peek("right"))
+        self.assertIsNone(ctl.pred)
+        self.assertEqual(ctl.learn_from, (source, "swipe:right"))
+
+    def test_lookahead_uses_exact_same_theme_edges(self):
+        ctl = self.controller()
+        ctl.connected = True
+        future = "theme|activity_commands/act2/list0"
+        previous = "theme|favorites/act2/list0"
+        ctl.map.learn_page(previous, "Favorites", ctl.frame)
+        ctl.map.learn_move(future, "swipe:right", previous)
+        ctl.lcd = {"page": ctl.pkey(ctl.state)}
+        self.assertEqual(ctl.peek("right", future, with_page=True, chain=True)[0], previous)
+        self.assertIsNone(ctl.peek("right", future))
+        self.assertIsNone(ctl.peek("right", future.replace("act2", "act3"), with_page=True, chain=True))
+        self.assertIsNone(ctl.peek("right", future.replace("theme|", "old|"), with_page=True, chain=True))
+
+    def test_activity_grid_learns_vertical_edges_without_changing_list_drags(self):
+        ctl = self.controller()
+        grid0 = ctl.pkey(ctl.state)
+        up = {"kind": "path", "points": [[120, 245], [120, 90, 100]]}
+        self.assertIsNone(sm.action_sig(up, "theme|devices/list0"))
+        ctl.start_prediction(up)
+        self.assertEqual(ctl.learn_from, (grid0, "swipe:up"))
+        ctl.state["selected_activity"] = sm.GRID_SIZE
+        grid1 = ctl.pkey(ctl.state)
+        ctl.page_settled()
+        ctl.state["selected_activity"] = 0
+        self.assertEqual(ctl.peek("up", with_page=True), (grid1, ctl.frame))
+
+    def test_settings_swipes_cache_each_selection_in_its_own_screen(self):
+        ctl = self.controller()
+        up = {"kind": "path", "points": [[120, 230], [120, 90, 80]]}
+        for page in ("categories", "display", "controls", "power", "system", "theme_schedule", "theme_picker"):
+            first = dict(ScreenMapRules.ST, view="settings", settings_page=page, settings_selection=0)
+            second = dict(first, settings_selection=1, local_focus=True)
+            ctl.state = first
+            source = ctl.pkey(first)
+            ctl.start_prediction(up)
+            self.assertEqual(ctl.learn_from, (source, "swipe:up"))
+            ctl.state = second
+            ctl.frame = b"\x22" * sm.FRAME_BYTES
+            ctl.page_settled()
+            self.assertNotEqual(source, ctl.pkey(second))
+            ctl.state = first
+            self.assertIsNotNone(ctl.peek("up"))
+            self.assertIsNone(ctl.peek("down"))
+        ctl.state = dict(ScreenMapRules.ST)
         self.assertIsNone(ctl.peek("up"))
 
 

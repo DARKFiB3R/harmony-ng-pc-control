@@ -29,10 +29,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lzo1x  # noqa: E402
 
 W, H = 240, 320
-STATE = Path(tempfile.gettempdir()) / "pcc-sim950-state.json"
+STATE = Path(os.environ.get("PCC_SIM_STATE") or Path(tempfile.gettempdir()) / "pcc-sim950-state.json")
 IMG = Path(__file__).resolve().parent.parent / "mockups" / "img"
 VIEWS = {"activities": "activities-neon-render.png", "devices": "devices-capture.png",
          "settings": "activities-minecraft-render.png"}
+SWIPE_PAGES = ("activities", "favorites", "activity_commands", "numpad")
 LOCAL = {102, 364, 74, 78, 148, 149, 202, 203}
 BLANK_AFTER = 15.0
 out = sys.stdout.buffer
@@ -74,7 +75,9 @@ def background(view):
             r, g, b = px[3 * i], px[3 * i + 1], px[3 * i + 2]
             struct.pack_into("<H", buf, 2 * i, ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3))
     except Exception:
-        colour = {"activities": 0x18E3, "devices": 0x0210, "settings": 0x4208}[view]
+        colour = {"activities": 0x18E3, "devices": 0x0210, "settings": 0x4208,
+                  "favorites": 0x4010, "activity_commands": 0x4402, "numpad": 0x2204,
+                  "gestures": 0x3188}[view]
         buf = bytearray()
         for y in range(H):
             c = colour + (0x0841 if (y // 40) % 2 else 0)
@@ -176,6 +179,10 @@ def do(args):
         target = cur - dy - (int(dy * 3) if speed > 0.4 else 0)
         st["from"], st["to"] = cur, max(0, target)
         st["a0"], st["a1"] = now(), now() + (0.9 if speed > 0.4 else 0.15)
+        dx = last[0] - sx
+        if st["view"] in SWIPE_PAGES and abs(dx) >= 40 and abs(dx) > 2 * abs(dy):
+            index = SWIPE_PAGES.index(st["view"]) + (1 if dx < 0 else -1)
+            st.update(view=SWIPE_PAGES[max(0, min(index, len(SWIPE_PAGES) - 1))], **{"from": 0, "to": 0})
         rec = {"downs": 1, "ups": 1, "frames": frames, "expected_frames": frames, "down": [sx, sy],
                "up": [last[0], last[1]]}
     elif cmd == "key":
@@ -207,7 +214,7 @@ def do(args):
             line(json.dumps(ui_state(st, "jumped")).replace(" ", ""))
             line("@@RC 0")
             return
-        view = "activities" if n in (1, 3, 4, 5, 6) else "devices" if n in (2, 21) else "settings"
+        view = {1:"activities", 2:"devices", 3:"activity_commands", 4:"numpad", 5:"favorites", 6:"gestures"}.get(n, "settings")
         st.update(view=view, sel=-1, jump=n, **{"from": 0, "to": 0, "a0": now(), "a1": now()})
         st["settings_page"] = "categories" if view != "settings" else "preferences"
         save_state(st)

@@ -195,6 +195,17 @@ class _NoHubRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def hub_activity(address, token):
+    req = urllib.request.Request(address.rstrip("/") + "/api/activity",
+                                 headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+    with urllib.request.build_opener(_NoHubRedirect).open(req, timeout=2) as response:
+        reply = json.loads(response.read(65536))
+    if not isinstance(reply, dict) or reply.get("busy") or reply.get("target"):
+        return None
+    activity = reply.get("activity")
+    return activity if isinstance(activity, str) else None
+
+
 def hub_services_request(address, token, service=None, enabled=None):
     path, data = "/api/services", None
     if service == "ir" and enabled is None:

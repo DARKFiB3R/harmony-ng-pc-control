@@ -75,6 +75,18 @@
         </div>
         <button class="btn" id="b-copy" disabled>⧉ Copy screenshot</button>
         <button class="btn" id="b-refresh">↻ Refresh screen</button>
+        <button class="btn" id="auto-swipe-open" popovertarget="auto-swipe-menu" disabled>Auto swipe</button>
+        <button class="btn" id="auto-swipe-stop" hidden>Stop auto swipe</button>
+        <div id="auto-swipe-menu" class="row2" popover aria-label="Auto swipe">
+          <label for="auto-swipe-preset">Swipe preset</label>
+          <select id="auto-swipe-preset">
+            <option value="round-trip">Left and right round trip</option>
+            <option value="rapid">Rapid reversals</option>
+            <option value="vertical">Up and down</option>
+          </select>
+          <button class="btn" id="auto-swipe-start" title="Swipe from the current page. Active sends the swipes to the handset.">Run</button>
+        </div>
+        <span id="auto-swipe-status" role="status"></span>
       </div>
       <section class="hub-services" aria-label="Hub services">
         <span id="go-hint" role="status"></span>

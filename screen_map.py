@@ -9,6 +9,7 @@ show the page straight away and swap in the real picture when it arrives.
 Nothing here talks to the remote; pc_control.py feeds it pages and moves.
 """
 
+import hashlib
 import re
 import sqlite3
 import threading
@@ -56,6 +57,11 @@ def page_key(st):
     parts = [view]
     if view == "settings":
         parts.append(st.get("settings_page") or "-")
+        selection = st.get("settings_selection")
+        if type(selection) is int and selection >= 0:
+            parts.append(f"sel{selection}")
+            if st.get("local_focus"):
+                parts.append("focus")
     if st.get("menu"):
         parts.append(f"menu{st.get('menu_selection', 0)}")
     if view in ("activity_commands", "favorites"):      # each activity has its own
@@ -79,10 +85,15 @@ def page_label(st):
     return label
 
 
-def action_sig(action):
+def vertical_page_swipes(key):
+    """These views use vertical swipes to move between selections or pages."""
+    return bool(key and (view_of(key) == "settings" or re.search(r"(?:^|\|)activities/grid\d+/list0$", key)))
+
+
+def action_sig(action, src=None):
     """The part of an action that decides where it leads, or None when the map can't predict it.
 
-    Up and down drags aren't in the map: the window moves the picture with the mouse instead."""
+    Vertical page swipes have discrete destinations. List drags can scroll by varying amounts."""
     kind = action.get("kind")
     if kind == "key":
         return f"key:{int(action['code'])}"
@@ -93,7 +104,14 @@ def action_sig(action):
     if kind == "go":
         return f"go:{action['dest']}:{int(action.get('index', 0))}"
     if kind == "path":
-        return swipe_sig(action.get("points") or [])
+        points = action.get("points") or []
+        sig = swipe_sig(points)
+        if not sig and vertical_page_swipes(src) and len(points) >= 2:
+            dx = int(points[-1][0]) - int(points[0][0])
+            dy = int(points[-1][1]) - int(points[0][1])
+            if abs(dy) >= 40 and abs(dy) > 2 * abs(dx):
+                return "swipe:up" if dy < 0 else "swipe:down"
+        return sig
     return None
 
 
@@ -120,6 +138,11 @@ def with_fresh_status(page, live):
         for x0, x1 in STATUS_COLS:
             out[row + 2 * x0:row + 2 * x1] = live[row + 2 * x0:row + 2 * x1]
     return bytes(out)
+
+
+def content_hash(frame):
+    """Compare LCD content without treating clock, battery or signal as a new page."""
+    return hashlib.md5(with_fresh_status(frame, bytes(FRAME_BYTES))).digest()
 
 
 class ScreenMap:
@@ -184,7 +207,7 @@ class ScreenMap:
             if kind == "path":
                 points = action["points"]
                 dx, dy = (int(points[-1][i]) - int(points[0][i]) for i in (0, 1))
-                if abs(dy) > abs(dx) and abs(dy) >= 8:
+                if view_of(src) != "settings" and abs(dy) > abs(dx) and abs(dy) >= 8:
                     if grid:
                         page = int(grid[1]) + (1 if dy < 0 else -1)
                         if page < 0:
@@ -195,7 +218,7 @@ class ScreenMap:
                     else:
                         key = self._neighbor(src, dy < 0)
             if action and key == src:
-                sig = action_sig(action)
+                sig = action_sig(action, src)
                 if not sig:
                     return None
                 key = self._local_move(prefix, src, sig, action)
@@ -309,7 +332,7 @@ class ScreenMap:
                                 (src, sig, dst, time.time()))
             self.db.commit()
 
-    def predict(self, src, sig, count=True):
+    def predict(self, src, sig, count=True, exact=False):
         """(page key, label, picture) the move led to last time, or None."""
         if not (src and sig):
             return None
@@ -321,7 +344,7 @@ class ScreenMap:
                 ctx = src.split("|", 1)[0] + "|" if "|" in src else ""
                 row = self.db.execute("SELECT p.key, p.label, p.frame FROM moves m JOIN pages p ON p.key = m.dst "
                                       "WHERE m.sig=? AND m.src LIKE ? ORDER BY m.seen DESC", (sig, ctx + "%")).fetchone()
-            if not row and _ITEM.search(src):
+            if not row and not exact and _ITEM.search(src):
                 # The same move on another device's (or activity's) page, e.g. swiping back from any
                 # device to the device list. Only when it led somewhere that isn't about that device.
                 shape = page_shape(src)
@@ -337,6 +360,26 @@ class ScreenMap:
         if not row:
             return None
         return row[0], row[1], zlib.decompress(row[2])
+
+    def swipe_map(self, theme, firmware, hub):
+        """Read exact learned swipe edges and their compressed destination pictures."""
+        prefix = theme + "|"
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT m.src, m.sig, m.dst, p.frame, p.ui, p.hub "
+                "FROM moves m JOIN pages p ON p.key=m.dst "
+                "WHERE substr(m.src,1,?)=? AND substr(m.dst,1,?)=? AND m.sig LIKE 'swipe:%' "
+                "ORDER BY m.seen DESC LIMIT 240", (len(prefix), prefix, len(prefix), prefix)).fetchall()
+        edges, frames = [], {}
+        for src, sig, dst, blob, saved_ui, saved_hub in rows:
+            if (firmware and saved_ui and firmware != saved_ui or
+                    hub and saved_hub and hub != saved_hub and view_of(dst) in HUB_VIEWS):
+                continue
+            if dst not in frames and len(frames) >= 100:
+                continue
+            frames.setdefault(dst, blob)
+            edges.append((src, sig.split(":", 1)[1], dst))
+        return edges, frames
 
     def counts(self):
         with self.lock:

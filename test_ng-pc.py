@@ -1,17 +1,109 @@
 """Run in the isolated ng-pc tree with python -B test_ng-pc.py."""
 import io
+import base64
 import http.client
 import json
+import logging
+import sys
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
+import zlib
+from contextlib import closing
 from pathlib import Path
 
 import offline_map
 from unittest.mock import Mock, patch
 import pc_control as pc
 import screen_map as sm
+
+class SwipeIntegration(unittest.TestCase):
+    def test_swipe_sequence_is_observable_without_a_window(self):
+        with tempfile.TemporaryDirectory() as scratch, closing(sm.ScreenMap(":memory:")) as mapping:
+            directory = Path(scratch)
+            events_path = directory / "events.jsonl"
+            journal = logging.Logger("swipe test", logging.INFO)
+            writer = logging.FileHandler(events_path, encoding="utf-8")
+            journal.addHandler(writer)
+            self.addCleanup(writer.close)
+            simulator = (f"import os,runpy; os.environ['PCC_SIM_STATE']={str(directory / 'state.json')!r};"
+                         f"runpy.run_path({str(pc.HERE / 'sim950.py')!r},run_name='__main__')")
+            bridge = pc.Controller(lambda: [sys.executable, "-B", "-c", simulator], pc.Bus(journal), mapping)
+            bridge.input_on = True
+            bridge.connect()
+            self.assertEqual(bridge.status, "online")
+            bridge.check_screen()
+            handler = type("SwipeHandler", (pc.Handler,), {"ctl": bridge, "token": "swipe-test"})
+            with pc.Server(("127.0.0.1", 0), handler) as server:
+                handler.port = server.server_port
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                try:
+                    bridge.perform({"kind": "go", "dest": "numpad"})
+                    bridge.check_screen()
+                    for index, (direction, view) in enumerate([
+                        ("right", "activity_commands"), ("right", "favorites"),
+                        ("left", "activity_commands"), ("right", "favorites"), ("right", "activities"),
+                    ], 1):
+                        start, end = (40, 210) if direction == "right" else (210, 40)
+                        source = bridge.lcd["page"]
+                        source_seq = bridge.lcd["seq"]
+                        action = {"kind": "path", "points": [[start, 160], [end, 160, 45]],
+                                  "preview_id": f"test-{index}"}
+                        conn.request("POST", "/api/act", json.dumps(action),
+                                     {"X-PCC-Token": handler.token, "Content-Type": "application/json"})
+                        response = conn.getresponse()
+                        self.assertEqual(response.status, 202)
+                        response.read()
+                        bridge.perform(bridge.actions.get(timeout=1))
+                        deadline = time.monotonic() + 4
+                        while bridge.lcd["through"] < bridge.gesture_no and time.monotonic() < deadline:
+                            bridge.check_screen()
+                            time.sleep(.015)
+                        self.assertEqual(bridge.lcd["through"], bridge.gesture_no)
+                        self.assertEqual(sm.view_of(bridge.lcd["page"]), view)
+                        self.assertGreater(bridge.lcd["seq"], source_seq)
+                        conn.request("GET", "/frame?t=swipe-test")
+                        response = conn.getresponse()
+                        self.assertEqual(int(response.getheader("X-Frame-Through")), bridge.gesture_no)
+                        self.assertEqual(len(response.read()), pc.FRAME_BYTES)
+                        note = {"n": bridge.gesture_no, "preview_id": action["preview_id"], "source": source,
+                                "actual": bridge.lcd["page"], "direction": direction}
+                        conn.request("POST", "/api/note", json.dumps({"text": "LCD test", "lcd_timing": note}),
+                                     {"X-PCC-Token": handler.token, "Content-Type": "application/json"})
+                        response = conn.getresponse()
+                        self.assertEqual(response.status, 200)
+                        response.read()
+                    conn.request("GET", "/api/map/swipes?t=swipe-test")
+                    response = conn.getresponse()
+                    self.assertEqual(response.status, 200)
+                    catalog = json.loads(response.read())
+                    self.assertEqual(len(catalog["edges"]), 4)
+                    self.assertEqual(set(catalog["frames"]), {edge[2] for edge in catalog["edges"]})
+                    self.assertTrue(all(len(zlib.decompress(base64.b64decode(blob))) == pc.FRAME_BYTES
+                                        for blob in catalog["frames"].values()))
+                finally:
+                    conn.close()
+                    server.shutdown()
+                    processes = [channel.proc for channel in (bridge.inp, bridge.scr) if channel and channel.proc]
+                    bridge.drop("test complete")
+                    for process in processes:
+                        process.wait(timeout=5)
+                        for stream in (process.stdin, process.stdout, process.stderr):
+                            stream.close()
+                    writer.close()
+            events = [json.loads(line) for line in events_path.read_text(encoding="utf-8").splitlines()]
+            samples = [row for row in events if row["event"] == "lcd_timing"]
+            self.assertEqual([sm.view_of(row["actual"]) for row in samples],
+                             ["activity_commands", "favorites", "activity_commands", "favorites", "activities"])
+            for sample in samples:
+                self.assertTrue(any(row["event"] == "receipt" and row.get("preview_id") == sample["preview_id"]
+                                    and row["n"] == sample["n"] for row in events))
+                self.assertTrue(any(row["event"] == "bridge_timing" and row["n"] == sample["n"] for row in events))
+
 
 class LCD(unittest.TestCase):
     def setUp(self):
@@ -176,6 +268,28 @@ class LCD(unittest.TestCase):
         self.assertEqual(c.browse(second, dict(kind="tap", x=165, y=148))[0], cmd)
         c.ui_call.assert_not_called()
 
+    def test_safe_swipe_uses_running_hub_activity_instead_of_home_selection(self):
+        c = self.c
+        c.set_input(False)
+        c.state.update(view="activities", selected_activity=0)
+        src = c.pkey(c.state)
+        c.lcd = dict(page=src, content="body", seq=4)
+        c.activity_commands = {"tv": ("Watch TV", ["Guide"]), "music": ("Music", ["Play"])}
+        c.settings["hub_address"] = "http://hub"
+        swipe = dict(kind="path", points=[[200, 160], [40, 160, 60]])
+        stale = src.replace("grid0", "grid1")
+        with self.assertRaisesRegex(ValueError, "screen changed"):
+            c.browse(stale, swipe, "body")
+        for activity, name in [("music", "Music"), ("tv", "Watch TV")]:
+            c.hub_activity = ("http://hub", pc.time.monotonic(), activity)
+            _, label, picture = c.browse(src, swipe, "body")
+            self.assertEqual(label, name)
+            self.assertEqual(picture["name"], name)
+        c.hub_activity = ("http://hub", pc.time.monotonic() - 7, "tv")
+        self.assertIsNone(c.activity_context())
+        c.ui_call.assert_not_called()
+        self.assertTrue(c.actions.empty())
+
     def test_saved_grid_uses_tiles_and_ignores_focus_changes(self):
         c = self.c
         c.set_input(False)
@@ -285,6 +399,45 @@ class LCD(unittest.TestCase):
         c.state_at = pc.time.monotonic()
         c.perform(self.wheel)
         self.assertTrue(c.ui_call.call_args.args[0].startswith("pcc_do path "))
+
+    def test_auto_swipe_wakes_and_sends_the_same_first_swipe(self):
+        c = self.c
+        c.set_input(True)
+        c.state = dict(c.state, screen_on=False)
+        c.start_prediction = Mock()
+        awake = dict(ok=True, screen_on=True, view="activities", settled=True)
+        path_reply = dict(awake, status="verified")
+        c.ui_call.side_effect = [
+            (["ui_inject: " + json.dumps(awake)], 0, 10),
+            ([json.dumps(path_reply)], 0, 20),
+        ]
+        c.perform(dict(self.wheel, auto_run="wake-test"))
+        self.assertEqual([call.args[0] for call in c.ui_call.call_args_list],
+                         ["pcc_run 'sleep 0'", "pcc_do " + pc.canonical(self.wheel)[0]])
+        self.assertEqual(c.gesture_no, 1)
+
+    def test_manual_taps_and_swipes_do_not_dispatch_when_the_handset_is_asleep(self):
+        c = self.c
+        c.set_input(True)
+        c.state = dict(c.state, screen_on=False)
+        c.ui_call.side_effect = None
+        c.ui_call.return_value = (['{"ok":true,"screen_on":true,"view":"activities"}'], 0, 10)
+        for action in (dict(kind="tap", x=60, y=160), self.wheel):
+            c.ui_call.reset_mock()
+            c.perform(action)
+            c.ui_call.assert_called_once()
+            self.assertEqual(c.ui_call.call_args.args[0], "pcc_run 'sleep 0'")
+
+    def test_auto_swipe_does_not_send_input_on_the_gesture_screen_after_wake(self):
+        c = self.c
+        c.set_input(True)
+        c.state = dict(c.state, screen_on=False)
+        awake = dict(ok=True, screen_on=True, view="gestures", settled=True)
+        c.ui_call.side_effect = None
+        c.ui_call.return_value = ([json.dumps(awake)], 0, 10)
+        c.perform(dict(self.wheel, auto_run="wake-test"))
+        c.ui_call.assert_called_once()
+        self.assertEqual(c.ui_call.call_args.args[0], "pcc_run 'sleep 0'")
 
     def test_input_fence(self):
         c=self.c
