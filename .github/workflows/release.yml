@@ -77,7 +77,7 @@ jobs:
           $stage = "stage/ng-pc"
           New-Item -ItemType Directory -Force $stage, dist | Out-Null
           # exactly the tagged source, nothing from the runner
-          git archive --format=tar --output=stage/source.tar HEAD -- . ':(exclude)installer/' ':(exclude)sim950.py' ':(exclude)test*.py' ':(exclude)test*.cjs'
+          git archive --format=tar --output=stage/source.tar HEAD -- . ':(exclude)installer/' ':(exclude)tools/sim950/' ':(exclude)sim950.py' ':(exclude)test*.py' ':(exclude)test*.cjs'
           if ($LASTEXITCODE -ne 0) { throw "could not archive the tagged source" }
           tar -xf stage/source.tar -C $stage
           if ($LASTEXITCODE -ne 0) { throw "could not unpack the tagged source" }
