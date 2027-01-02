@@ -38,7 +38,8 @@ done
 FLAGS = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 PREFS = set('original_home_activities home_key_activities physical_nav touch swipe_all_pages touch_sens cap_buttons confirm_act no_screen clean_wake '
             'key_hint prefer_theme_icons layout order screen_buttons_layout font_size numpad_enabled key_ack_enabled language theme theme_day '
-            'theme_night theme_auto night_start night_end battery_display'.split())
+            'theme_night theme_auto night_start night_end battery_display '
+            'grid_size activity_grid_size menu_font_size home_footer tile_style'.split())
 
 
 def reason(exc):

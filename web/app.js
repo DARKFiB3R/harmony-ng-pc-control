@@ -20,10 +20,10 @@ const ui = {
 };
 
 // ------------------------------------------------------------------ bridge calls
-async function post(path, body) {
+async function post(path, body, contentType = 'application/json') {
   const r = await fetch(path, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-PCC-Token': TOKEN },
-    body: JSON.stringify(body || {}),
+    method: 'POST', headers: { 'Content-Type': contentType, 'X-PCC-Token': TOKEN },
+    body: contentType === 'application/json' ? JSON.stringify(body || {}) : body,
   });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
@@ -40,10 +40,18 @@ async function get(path) {
 // Saved pages use their own cursor. Live frame events keep the return picture fresh.
 let offlineIdle;
 let saved = false, savedKey = '', savedPixels = null, modeRevision = 0;
+let savedBeforeRemap = false, hadCacheBeforeRemap = false;
+let remapLoopComplete = false, pendingMapEnd = null;
 let browseQueue = Promise.resolve();
 // A preview contains names only. Paint locally and keep it separate from live frames.
 let commandList = null, listFrame = 0, wheelSettle = 0;
 const rowPitch = 53, listTop = 38, listBottom = 306;
+
+function updateShotButtons() {
+  const hasFrame = !ui.mapCounts?.running && !!(saved ? savedPixels : ui.lastFrame);
+  $('b-shot').disabled = !hasFrame;
+  $('b-copy').disabled = !hasFrame || !screenCanvas;
+}
 
 function stopListMotion() {
   if (listFrame) cancelAnimationFrame(listFrame);
@@ -278,11 +286,12 @@ function hasCache(map) {
 }
 
 function changeView(local) {
+  const mapping = !!ui.mapCounts?.running;
   clearTimeout(offlineIdle);
   clearTimeout(wheelTimer);
   wheelPending = wheelTimer = wheelNext = 0;
   modeRevision++;
-  saved = local;
+  saved = local && !mapping;
   savedKey = '';
   stopListMotion();
   commandList = null;
@@ -292,22 +301,21 @@ function changeView(local) {
   dragImg = null;
   clearTrail();
   kbDown.clear();
-  $('saved-view').hidden = ui.inputOn || ui.inputReady === false || !!ui.mapCounts?.running;
+  $('saved-view').hidden = ui.inputOn || ui.inputReady === false || mapping;
   $('pred-line').classList.toggle('local', !ui.inputOn);
   $('pred-line').classList.toggle('saved', saved);
-  $('b-wake').disabled = !ui.inputOn;
-  $('sw-awake').disabled = !ui.inputOn;
+  $('b-wake').disabled = mapping || !ui.inputOn;
+  $('sw-awake').disabled = mapping || !ui.inputOn;
 
-  $('b-shot').disabled = saved;
-  $('b-copy').disabled = saved;
-  $('b-refresh').disabled = saved;
-  $('b-go').disabled = !ui.inputOn && !saved;
+  updateShotButtons();
+  $('b-refresh').disabled = mapping || saved;
+  $('b-go').disabled = mapping || (!ui.inputOn && !saved);
   const frameTitle = $('m-frame').previousElementSibling;
   if (frameTitle) frameTitle.textContent = saved ? 'Last live frame' : 'Last frame';
   $('saved-view').textContent = saved ? 'Watch live' : 'Navigate cached UI';
   if (!saved && ui.mapCounts && !hasCache(ui.mapCounts)) $('saved-view').textContent = 'Try local backup';
   $('saved-view').title = saved ? 'Watch the live LCD in Safe mode' : 'Explore cached screens or load a local 950 backup in Safe mode';
-  $('pred-text').textContent = saved ? 'Cached · Loading…' : ui.inputOn ? 'Live' : 'Safe · Watch live';
+  $('pred-text').textContent = mapping ? 'Mapping in progress' : saved ? 'Cached · Loading…' : ui.inputOn ? 'Live' : 'Safe · Watch live';
   if (!saved && !ui.inputOn && !hasCache(ui.mapCounts) && !ui.mapCounts?.running) {
     $('pred-remap').hidden = false;
   }
@@ -327,7 +335,39 @@ function changeView(local) {
   }
 }
 
+function updateMap(st, snapshot = false) {
+  const prior = ui.mapCounts;
+  if (!snapshot && st.input_epoch < (pendingMapEnd?.input_epoch ?? prior?.input_epoch)) return;
+  if (!st.running && prior?.running && !remapLoopComplete) {
+    pendingMapEnd = st;
+    return;
+  }
+  pendingMapEnd = null;
+  const started = st.running && !prior?.running;
+  if (started) {
+    remapLoopComplete = false;
+    savedBeforeRemap = saved;
+    hadCacheBeforeRemap = hasCache(prior);
+  }
+  ui.mapCounts = st;
+  ui.inputEpoch = Math.max(ui.inputEpoch ?? 0, st.input_epoch);
+  mapEvent(st);
+  $('sw-input').disabled = ui.switching || !ui.inputReady || st.running;
+  if (started || (prior?.running && !st.running)) {
+    changeView(!ui.inputOn && hasCache(st) && (savedBeforeRemap || !hadCacheBeforeRemap));
+  } else if (!st.running && !ui.inputOn && ui.inputReady && hasCache(prior) !== hasCache(st)) {
+    changeView(hasCache(st));
+  }
+  if (st.offline?.stale && saved) $('pred-text').textContent = 'Cached · ' + st.offline.stale;
+}
+
+function completeRemapLoop() {
+  remapLoopComplete = true;
+  if (pendingMapEnd) updateMap(pendingMapEnd, true);
+}
+
 function act(action) {
+  if (ui.mapCounts?.running) return;
   if (!ui.inputOn) {
     clearTimeout(offlineIdle);
     if (saved && savedKey.includes('|sim/')) { browseSaved(action); return; }
@@ -420,10 +460,149 @@ async function buildCard() {
     :host { background: transparent !important; }
     .screen { padding: 0 !important; background: #000 !important; border-color: #000 !important; overflow: hidden; }
     .pc950 { position: relative; width: 100%; aspect-ratio: 3 / 4; touch-action: none; cursor: crosshair; user-select: none; }
-    .pc950 canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; }
+    .pc950 canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
     .pc950 .off { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; text-align: center;
                   background: #000; color: #8a8f9c; font: 600 11px/1.4 "Segoe UI", sans-serif; padding: 20px; }
     .pc950.is-off .off { display: flex; }
+    .pc950.mapping { cursor: default; }
+    .pc950.mapping .off { display: none; }
+    .map-loader { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column;
+                  align-items: center; justify-content: center; gap: 15px; overflow: hidden;
+                  background: #0d0d0d;
+                  color: #e8f5f6; font: 600 12px/1.4 "Segoe UI", sans-serif; }
+    .map-loader[hidden] { display: none; }
+    .map-wordmark { --map-unit: calc(1em / 64); display: flex; align-items: center; justify-content: center;
+                    color: #fff; letter-spacing: -.03125em;
+                    font: 900 40px/1.15 "Arial Black", "Arial Bold", Gadget, sans-serif; }
+    .map-ng { transform-origin: right center; animation: map-struggle-left 4.4s ease-in-out infinite; }
+    .map-pc { transform-origin: left center; animation: map-struggle-right 4.4s ease-in-out infinite; }
+    .map-dot { flex: none; width: .375em; height: .375em; margin-inline: .15625em; border-radius: 50%;
+               background: radial-gradient(circle at 35% 35%, #ffd25a, #f59b1a);
+               transform: translateY(.0625em); transform-origin: bottom center;
+               animation: map-ball-bounce 4.4s infinite; }
+    @keyframes map-struggle-left {
+      0%, 4%   { transform: translateX(0) scale(1, 1); }
+
+      /* Push 1 */
+      10%      { transform: translateX(calc(var(--map-unit) * 6)) scale(0.95, 1.04); }
+      15%      { transform: translateX(calc(var(--map-unit) * 4)) scale(0.97, 1.02); }
+
+      /* Push 2 */
+      21%      { transform: translateX(calc(var(--map-unit) * 11)) scale(0.89, 1.09); }
+      25%      { transform: translateX(calc(var(--map-unit) * 9)) scale(0.91, 1.07); }
+
+      /* Max Strain before slip */
+      31%      { transform: translateX(calc(var(--map-unit) * 14)) scale(0.83, 1.15); }
+      33%      { transform: translateX(calc(var(--map-unit) * 15)) scale(0.80, 1.18); }
+
+      /* Ball pops out -> Letters slam together! */
+      35.5%    { transform: translateX(calc(var(--map-unit) * 23)) scale(0.75, 1.24); }
+
+      /* Elastic rebound back to rest before ball returns */
+      41%      { transform: translateX(calc(var(--map-unit) * -7)) scale(1.06, 0.95); }
+      46%      { transform: translateX(calc(var(--map-unit) * 2)) scale(0.99, 1.01); }
+      50%, 100%{ transform: translateX(0) scale(1, 1); }
+    }
+    @keyframes map-struggle-right {
+      0%, 4%   { transform: translateX(0) scale(1, 1); }
+
+      10%      { transform: translateX(calc(var(--map-unit) * -6)) scale(0.95, 1.04); }
+      15%      { transform: translateX(calc(var(--map-unit) * -4)) scale(0.97, 1.02); }
+
+      21%      { transform: translateX(calc(var(--map-unit) * -11)) scale(0.89, 1.09); }
+      25%      { transform: translateX(calc(var(--map-unit) * -9)) scale(0.91, 1.07); }
+
+      31%      { transform: translateX(calc(var(--map-unit) * -14)) scale(0.83, 1.15); }
+      33%      { transform: translateX(calc(var(--map-unit) * -15)) scale(0.80, 1.18); }
+
+      /* Slam together! */
+      35.5%    { transform: translateX(calc(var(--map-unit) * -23)) scale(0.75, 1.24); }
+
+      /* Elastic rebound back to rest */
+      41%      { transform: translateX(calc(var(--map-unit) * 7)) scale(1.06, 0.95); }
+      46%      { transform: translateX(calc(var(--map-unit) * -2)) scale(0.99, 1.01); }
+      50%, 100%{ transform: translateX(0) scale(1, 1); }
+    }
+    @keyframes map-ball-bounce {
+      /* Resting & getting pinched */
+      0%, 4%   { transform: translateY(calc(var(--map-unit) * 4)) scale(1, 1); border-radius: 50%; animation-timing-function: ease-in-out; }
+      10%      { transform: translateY(calc(var(--map-unit) * 6)) scale(0.84, 1.18); border-radius: 50%; animation-timing-function: ease-in-out; }
+      15%      { transform: translateY(calc(var(--map-unit) * 5)) scale(0.89, 1.12); border-radius: 50%; animation-timing-function: ease-in-out; }
+      21%      { transform: translateY(calc(var(--map-unit) * 8)) scale(0.68, 1.36); border-radius: 50%; animation-timing-function: ease-in-out; }
+      25%      { transform: translateY(calc(var(--map-unit) * 7)) scale(0.73, 1.30); border-radius: 50%; animation-timing-function: ease-in-out; }
+      33%      {
+        transform: translateY(calc(var(--map-unit) * 10)) scale(0.55, 1.50);
+        border-radius: 50%;
+        /* True quadratic deceleration (no awkward hang at top) */
+        animation-timing-function: cubic-bezier(0.33, 1, 0.68, 1);
+      }
+
+      /* Peak 0: Continuous smooth turnaround */
+      42.5%    {
+        transform: translateY(calc(var(--map-unit) * -155)) scale(1, 1);
+        border-radius: 50%;
+        /* True quadratic acceleration downward */
+        animation-timing-function: cubic-bezier(0.32, 0, 0.67, 0);
+      }
+
+      /* Impact 1 */
+      51.5%    { transform: translateY(calc(var(--map-unit) * 4)) scale(0.98, 1.02); border-radius: 50%; animation-timing-function: linear; }
+      52.4%    {
+        transform: translateY(calc(var(--map-unit) * 4)) scale(1.14, 0.86);
+        border-radius: 50% 50% 41% 41% / 54% 54% 46% 46%;
+        animation-timing-function: cubic-bezier(0.33, 1, 0.68, 1);
+      }
+
+      /* Peak 1 (-88px) */
+      59.2%    { transform: translateY(calc(var(--map-unit) * -88)) scale(1, 1); border-radius: 50%; animation-timing-function: cubic-bezier(0.32, 0, 0.67, 0); }
+
+      /* Impact 2 */
+      65.6%    { transform: translateY(calc(var(--map-unit) * 4)) scale(0.99, 1.01); border-radius: 50%; animation-timing-function: linear; }
+      66.3%    {
+        transform: translateY(calc(var(--map-unit) * 4)) scale(1.09, 0.91);
+        border-radius: 50% 50% 44% 44% / 52% 52% 48% 48%;
+        animation-timing-function: cubic-bezier(0.33, 1, 0.68, 1);
+      }
+
+      /* Peak 2 (-48px) */
+      71.3%    { transform: translateY(calc(var(--map-unit) * -48)) scale(1, 1); border-radius: 50%; animation-timing-function: cubic-bezier(0.32, 0, 0.67, 0); }
+
+      /* Impact 3 */
+      76%      { transform: translateY(calc(var(--map-unit) * 4)) scale(1, 1); border-radius: 50%; animation-timing-function: linear; }
+      76.5%    {
+        transform: translateY(calc(var(--map-unit) * 4)) scale(1.05, 0.95);
+        border-radius: 50% 50% 47% 47% / 51% 51% 49% 49%;
+        animation-timing-function: cubic-bezier(0.33, 1, 0.68, 1);
+      }
+
+      /* Peak 3 (-24px) */
+      80%      { transform: translateY(calc(var(--map-unit) * -24)) scale(1, 1); border-radius: 50%; animation-timing-function: cubic-bezier(0.32, 0, 0.67, 0); }
+
+      /* Impact 4 */
+      83.4%    { transform: translateY(calc(var(--map-unit) * 4)) scale(1.03, 0.97); border-radius: 50%; animation-timing-function: cubic-bezier(0.33, 1, 0.68, 1); }
+
+      /* Peak 4 (-11px) */
+      85.8%    { transform: translateY(calc(var(--map-unit) * -11)) scale(1, 1); border-radius: 50%; animation-timing-function: cubic-bezier(0.32, 0, 0.67, 0); }
+
+      /* Impact 5 */
+      88.1%    { transform: translateY(calc(var(--map-unit) * 4)) scale(1.015, 0.985); border-radius: 50%; animation-timing-function: cubic-bezier(0.33, 1, 0.68, 1); }
+
+      /* Peak 5 (-5px) */
+      89.7%    { transform: translateY(calc(var(--map-unit) * -5)) scale(1, 1); border-radius: 50%; animation-timing-function: cubic-bezier(0.32, 0, 0.67, 0); }
+
+      /* Impact 6 */
+      91.2%    { transform: translateY(calc(var(--map-unit) * 4)) scale(1.01, 0.99); border-radius: 50%; animation-timing-function: cubic-bezier(0.33, 1, 0.68, 1); }
+
+      /* Peak 6 (-2px) */
+      92.2%    { transform: translateY(calc(var(--map-unit) * -2)) scale(1, 1); border-radius: 50%; animation-timing-function: cubic-bezier(0.32, 0, 0.67, 0); }
+
+      /* Impact 7 & rapid final micro-tap (-0.8px) */
+      93.2%    { transform: translateY(calc(var(--map-unit) * 4)) scale(1, 1); border-radius: 50%; animation-timing-function: ease-out; }
+      93.8%    { transform: translateY(calc(var(--map-unit) * 3.2)) scale(1, 1); border-radius: 50%; animation-timing-function: ease-in; }
+
+      /* Complete stop */
+      94.4%, 100% { transform: translateY(calc(var(--map-unit) * 4)) scale(1, 1); border-radius: 50%; }
+    }
     .pc950 .badge { position: absolute; left: 3px; bottom: 3px; padding: 1px 4px; border-radius: 3px; font: 8px/1.3 Consolas, monospace;
                     background: #000a; color: #9fe8b8; pointer-events: none; opacity: .85; }
     .pc950 .badge.stale { color: #ffd27a; }
@@ -457,7 +636,16 @@ async function buildCard() {
   badge.className = 'badge';
   mark = document.createElement('div');
   mark.className = 'mark';
-  wrap.append(screenCanvas, trailCanvas, mark, overlay, badge);
+  const loader = document.createElement('div');
+  loader.className = 'map-loader';
+  loader.hidden = true;
+  loader.innerHTML = `<div class="map-wordmark" aria-hidden="true">
+    <span class="map-ng">ng</span><span class="map-dot"></span><span class="map-pc">pc</span>
+  </div><span>Mapping in progress</span>`;
+  loader.querySelector('.map-dot').addEventListener('animationiteration', () => {
+    if (card === c && !loader.hidden) completeRemapLoop();
+  });
+  wrap.append(screenCanvas, trailCanvas, mark, overlay, badge, loader);
   // Hide the card's own LCD contents rather than removing them: its clock
   // and pager timers keep writing to them.
   for (const ch of scr.children) ch.style.display = 'none';
@@ -548,6 +736,7 @@ function attachKeys(root) {
     const isDiamond = path.some((n) => n.dataset && n.dataset.evId === 'ev12') || path.some((n) => n.classList && n.classList.contains('okc'));
     // Swallow every press on the card: its own demo handlers must not run.
     ev.preventDefault(); ev.stopPropagation();
+    if (ui.mapCounts?.running) return;
     let key = null;
     if (isDiamond) {
       const hit = root.querySelector('[data-ev-id="ev12"]');
@@ -597,7 +786,7 @@ function attachTouch(root, el) {
   let pts = null, revision = 0, startOffset = 0, scrolling = false;
   const inside = (ev) => ev.composedPath().includes(el);
   root.addEventListener('pointerdown', (ev) => {
-    if (ev.button !== 0 || !inside(ev) || (!ui.inputOn && !saved)) return;
+    if (ev.button !== 0 || !inside(ev) || ui.mapCounts?.running || (!ui.inputOn && !saved)) return;
     ev.preventDefault(); ev.stopPropagation();
     try { el.setPointerCapture(ev.pointerId); } catch { /* synthetic pointer */ }
     const [x, y] = toScreen(ev);
@@ -668,6 +857,7 @@ function attachTouch(root, el) {
 // Only live input needs to pace gestures for the remote.
 let wheelTimer = 0, wheelNext = 0, wheelPending = 0;
 function canScrollLCD() {
+  if (ui.mapCounts?.running) return false;
   if (!ui.inputOn) return saved;
   return ui.screenOn && !['gestures', 'numpad'].includes(ui.state?.view);
 }
@@ -844,6 +1034,7 @@ function toRgba(px) {
   return rgba;
 }
 function drawFrame(px) {
+  updateShotButtons();
   if (!screenCanvas) return;
   const d = rgba.data;
   for (let i = 0, o = 0; i < px.length; i++, o += 4) {
@@ -861,7 +1052,7 @@ function drawFrame(px) {
 const HEADER = 36;   // rows a drag leaves in place (status bar and page title)
 let dragImg = null, dragAxis = null, dragPeek = { left: null, right: null };
 
-function predictOn() { return ui.inputOn && ui.settings.predict !== 'off'; }
+function predictOn() { return ui.inputOn && !ui.mapCounts?.running && ui.settings.predict !== 'off'; }
 
 function startPred(p) {
   ui.pred = { ...p, t0: performance.now(), seq0: ui.frameSeq };
@@ -1018,6 +1209,7 @@ function showLoad() {
 
 function setScreenOn(on) {
   ui.screenOn = on;
+  const mapping = !!ui.mapCounts?.running;
   if (overlay) {
     overlay.textContent = ui.inputOn ? 'Screen off. Click to wake.' : 'Safe · Live screen off.';
   }
@@ -1025,6 +1217,14 @@ function setScreenOn(on) {
   if (wrap) {
     wrap.classList.toggle('is-off', !on && !saved);
     wrap.classList.toggle('saved', saved);
+    wrap.classList.toggle('mapping', mapping);
+    const loader = wrap.querySelector('.map-loader');
+    if (loader) loader.hidden = !mapping;
+  }
+  if (mapping) {
+    $('m-screen').textContent = 'Mapping';
+    $('m-screen').className = 'dimc';
+    return;
   }
   if (badge && saved) badge.textContent = 'CACHED';
   if (saved) {
@@ -1200,9 +1400,9 @@ function connectEvents() {
       if (s.hello?.ui_md5) ui.uiMd5 = s.hello.ui_md5;
       markGo();
     }
-    ui.mapCounts = s.map;
     ui.inputEpoch = s.input_epoch;
     applySettings({ settings: s.settings, keep_awake: s.keep_awake, input_on: s.input_on, input_epoch: s.input_epoch });
+    if (s.map) updateMap(s.map, true);
     showPredMark();
     ui.loadApps = s.pc_load || []; ui.irq = s.irq_s; ui.irqHigh = s.irq_high; showLoad();
     showStatus(s.status, '');
@@ -1225,23 +1425,10 @@ function connectEvents() {
   es.addEventListener('receipt', (e) => { const r = JSON.parse(e.data); addGesture(r); goReceipt(r); });
   es.addEventListener('predict', (e) => onPredict(JSON.parse(e.data)));
   es.addEventListener('predict_end', (e) => onPredictEnd(JSON.parse(e.data)));
-  es.addEventListener('map', (e) => {
-    const hadCache = hasCache(ui.mapCounts);
-    const wasRunning = ui.mapCounts?.running;
-    ui.mapCounts = JSON.parse(e.data);
-    mapEvent(ui.mapCounts);
-    $('sw-input').disabled = ui.switching || !ui.inputReady || ui.mapCounts.running;
-    if (!ui.inputOn && ui.inputReady && (hadCache !== hasCache(ui.mapCounts) || wasRunning !== ui.mapCounts.running)) {
-      changeView(hasCache(ui.mapCounts));
-    }
-    if (ui.mapCounts.offline?.stale && saved && !ui.mapCounts.running) $('pred-text').textContent = 'Cached · ' + ui.mapCounts.offline.stale;
-  });
+  es.addEventListener('map', (e) => updateMap(JSON.parse(e.data)));
   es.addEventListener('map_progress', (e) => {
     const p = JSON.parse(e.data);
     mapProgress(p);
-    if (p.offline && !p.running && !ui.inputOn) {
-      if (p.stopped) $('pred-text').textContent = (saved ? 'Cached · ' : 'Live · ') + p.message;
-    }
   });
   es.addEventListener('backups', (e) => backupsEvent(JSON.parse(e.data)));
   es.addEventListener('pc_load', (e) => { ui.loadApps = JSON.parse(e.data).apps; showLoad(); });
@@ -1269,7 +1456,7 @@ const viewSwitch = document.createElement('button');
 viewSwitch.id = 'saved-view';
 viewSwitch.className = 'btn';
 viewSwitch.hidden = true;
-viewSwitch.onclick = () => { if (!ui.inputOn && ui.inputReady) changeView(!saved); };
+viewSwitch.onclick = () => { if (!ui.inputOn && ui.inputReady && !ui.mapCounts?.running) changeView(!saved); };
 $('pred-line').append(viewSwitch);
 $('pred-text').setAttribute('role', 'status');
 $('sw-input').onclick = async () => {
@@ -1442,7 +1629,7 @@ $('b-go').onclick = () => {
 for (const seg of document.querySelectorAll('.seg[data-setting]')) {
   seg.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setSetting(seg.dataset.setting, b.dataset.v); });
 }
-// Save the last mirrored LCD frame. Copy stays at the remote's native resolution.
+// Save the selected LCD source. Copy stays at the remote's native resolution.
 const shotMenu = $('shot-menu');
 const shotHost = window.chrome?.webview;
 let canBrowseShots = false;
@@ -1508,14 +1695,19 @@ $('shot-open').onclick = () => {
 };
 $('b-shot').onclick = async () => {
   try {
-    const result = await post('/api/shot');
+    const result = saved
+      ? await post('/api/shot', savedPixels, 'application/octet-stream')
+      : await post('/api/shot');
     log('info', `saved ${result.path}`);
   } catch (err) { log('warn', err.message); }
 };
 $('b-copy').onclick = () => {
   if (!screenCanvas) return;
-  screenCanvas.toBlob((blob) => navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
-    .then(() => log('info', 'screenshot copied (240×320)')).catch((e) => log('warn', `copy failed: ${e.message}`)));
+  const png = new Promise((resolve, reject) => {
+    screenCanvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Could not encode the LCD')));
+  });
+  navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
+    .then(() => log('info', 'screenshot copied (240×320)')).catch((e) => log('warn', `copy failed: ${e.message}`));
 };
 $('b-refresh').onclick = () => post('/api/refresh').catch((e) => log('warn', e.message));
 $('b-clear').onclick = () => { $('log').replaceChildren(); };
@@ -1557,6 +1749,102 @@ function makeCollapsible() {
   map.addEventListener('toggle', () => localStorage.setItem('map-open', map.open ? '1' : '0'));
 }
 makeCollapsible();
+
+function reorderSections(stack) {
+  const key = 'remote-section-order';
+  const sections = [...stack.children];
+  let order;
+  try { order = JSON.parse(localStorage.getItem(key)); } catch {}
+  if (Array.isArray(order)) {
+    const byId = new Map(sections.map(section => [section.id, section]));
+    for (const id of order) {
+      const section = byId.get(id);
+      if (!section) continue;
+      stack.append(section);
+      byId.delete(id);
+    }
+    stack.append(...byId.values());
+  }
+  const save = () => localStorage.setItem(key, JSON.stringify([...stack.children].map(section => section.id)));
+  let dragged, marker;
+
+  function clearMarker() {
+    marker?.classList.remove('drop-before', 'drop-after');
+    marker = null;
+  }
+
+  function finishDrag() {
+    clearMarker();
+    dragged?.classList.remove('section-dragging');
+    dragged = null;
+  }
+
+  function insertionPoint(y) {
+    return [...stack.children].find(section => {
+      if (section === dragged) return false;
+      const { top, height } = section.getBoundingClientRect();
+      return y < top + height / 2;
+    }) || null;
+  }
+
+  for (const section of sections) {
+    const heading = section.querySelector('h3, summary');
+    const handle = document.createElement('button');
+    handle.type = 'button';
+    handle.className = 'section-handle';
+    handle.draggable = true;
+    handle.title = 'Drag to reorder, or use Up and Down';
+    handle.setAttribute('aria-label', 'Move ' + heading.firstChild.textContent.trim());
+    handle.setAttribute('aria-keyshortcuts', 'ArrowUp ArrowDown');
+    heading.append(handle);
+    handle.addEventListener('click', e => e.preventDefault());
+    handle.addEventListener('dragstart', e => {
+      dragged = section;
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', section.id);
+      section.classList.add('section-dragging');
+    });
+    handle.addEventListener('dragend', finishDrag);
+    handle.addEventListener('keydown', e => {
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+      e.preventDefault();
+      e.stopPropagation();
+      const up = e.key === 'ArrowUp';
+      const neighbor = up ? section.previousElementSibling : section.nextElementSibling;
+      if (!neighbor) return;
+      stack.insertBefore(section, up ? neighbor : neighbor.nextElementSibling);
+      handle.focus();
+      save();
+    });
+  }
+  stack.addEventListener('dragover', e => {
+    if (!dragged) return;
+    e.preventDefault();
+    clearMarker();
+    const before = insertionPoint(e.clientY);
+    if (before === dragged.nextElementSibling) {
+      e.dataTransfer.dropEffect = 'none';
+      return;
+    }
+    e.dataTransfer.dropEffect = 'move';
+    marker = before || stack.lastElementChild;
+    marker.classList.add(before ? 'drop-before' : 'drop-after');
+  });
+  stack.addEventListener('dragleave', e => {
+    if (!stack.contains(e.relatedTarget)) clearMarker();
+  });
+  stack.addEventListener('drop', e => {
+    if (!dragged) return;
+    e.preventDefault();
+    const before = insertionPoint(e.clientY);
+    if (before !== dragged.nextElementSibling) {
+      stack.insertBefore(dragged, before);
+      save();
+    }
+    finishDrag();
+  });
+}
+reorderSections($('remote-sections'));
 
 // Pane height is independent of row count. The log fills spare space until resized.
 function resizeHistory(box, label, container = box) {
@@ -1670,10 +1958,11 @@ addEventListener('keydown', (e) => {
     e.preventDefault();
     return;
   }
-  if (e.target.closest?.('.resize-grip, #saved-view')) return;
+  if (e.target.closest?.('.resize-grip, .section-handle, #saved-view')) return;
   if (pendingService || (e.key === 'Enter' && e.target.closest?.('#tab-remote button, #tab-remote summary'))) return;
   if (e.target.closest && e.target.closest('select, input, textarea') || e.ctrlKey || e.altKey || e.metaKey) return;
   if (document.body.dataset.tab !== 'remote') return;
+  if (ui.mapCounts?.running) return;
   if (shotMenu.matches(':popover-open') || (e.key === 'Enter' && e.target.closest?.('.shot-split'))) return;
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   if (k === 'w' && !e.repeat) { act({ kind: 'wake' }); return; }

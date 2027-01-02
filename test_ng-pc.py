@@ -1,7 +1,10 @@
 """Run in the isolated ng-pc tree with python -B test_ng-pc.py."""
 import io
+import http.client
+import json
 import tarfile
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -32,6 +35,40 @@ class LCD(unittest.TestCase):
         self.frame=bytes(sm.FRAME_BYTES)
         self.wheel=dict(kind='path',points=[[120,210],[120,102,100],[120,102,75]])
         self.m.learn_page(self.key,'Devices',self.frame)
+
+    def test_save_cached_screenshot_in_safe_mode_without_a_live_frame(self):
+        ctl = self.c
+        ctl.set_input(False)
+        ctl.connected = False
+        ctl.settings.update(shots_dir=ctl.settings["backup_root"], shot_scale="2")
+        handler = type("ScreenshotHandler", (pc.Handler,), {"ctl": ctl, "token": "test"})
+        with pc.Server(("127.0.0.1", 0), handler) as server:
+            handler.port = server.server_port
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                try:
+                    headers = {"X-PCC-Token": "test", "Content-Type": "application/octet-stream"}
+                    pixels = b"\x00\xf8" * (pc.W * pc.H)
+                    conn.request("POST", "/api/shot", pixels[:-1], headers)
+                    reply = conn.getresponse()
+                    self.assertEqual(reply.status, 400)
+                    reply.read()
+
+                    conn.request("POST", "/api/shot", pixels, headers)
+                    reply = conn.getresponse()
+                    self.assertEqual(reply.status, 200)
+                    saved = Path(json.loads(reply.read())["path"])
+                    self.assertTrue(saved.name.startswith("950-cached-"))
+                    self.assertEqual(saved.read_bytes(), pc.rgb565_to_png(pixels, 2))
+                finally:
+                    conn.close()
+            finally:
+                server.shutdown()
+                worker.join()
+        self.assertFalse(ctl.input_on)
+        ctl.ui_call.assert_not_called()
 
     def test_connect_with_backup_without_firmware_hash(self):
         c = self.c
@@ -293,33 +330,84 @@ class LCD(unittest.TestCase):
         c.perform(self.wheel)
         c.ui_call.assert_not_called()
 
-    def test_remap_locks_before_read_and_rejects_live_input(self):
+    def test_remap_preserves_mode_and_fences_input_on_every_exit(self):
         c = self.c
-        c.profile = Mock(stamp=None, stale=None)
-        c.profile.summary.return_value = {}
-        c.set_input(True)
-        c.keep_awake = True
-        prior = c.input_epoch
-        checked = []
-        def source():
-            checked.append((c.input_on, c.keep_awake, c.map_running))
-            with self.assertRaises(PermissionError):
-                c.set_input(True)
-            with self.assertRaises(PermissionError):
-                c.submit(self.wheel)
-            raise RuntimeError("Offline test")
-        c.readonly_source = source
-        c.remap()
-        self.assertTrue(c.remap_gate.acquire(timeout=3))
-        c.remap_gate.release()
-        self.assertEqual(checked, [(False, False, True)])
-        self.assertFalse(c.input_on)
-        self.assertFalse(c.map_running)
-        self.assertFalse(pc.Controller(None, pc.Bus()).input_on)
-        self.assertGreater(c.input_epoch, prior)
-        self.assertTrue(c.actions.empty())
-        c.profile.commit.assert_not_called()
-        c.ui_call.assert_not_called()
+        del c.ui_call
+        c.inp = Mock()
+        c.inp.lock = threading.Lock()
+        for active in (True, False):
+            c.set_input(active)
+            c.keep_awake = active
+            for result in ("success", "failure", "cancelled"):
+                with self.subTest(active=active, result=result):
+                    c.profile = Mock(stamp=None, stale=None)
+                    c.profile.summary.return_value = {}
+                    entered, finish = threading.Event(), threading.Event()
+
+                    def source():
+                        entered.set()
+                        finish.wait(3)
+                        return Mock()
+
+                    c.readonly_source = source
+
+                    def rebuild(remote, cancel, progress, hub, theme, publish):
+                        if result == "failure":
+                            raise RuntimeError("Offline test")
+                        publish({}, None, None)
+                        return 0
+
+                    c.profile.rebuild.side_effect = rebuild
+                    before = c.input_epoch
+                    stale = dict(self.wheel, _epoch=before)
+                    if active:
+                        c.submit(self.wheel)
+                        stale = c.actions.get_nowait()
+                        c.submit(dict(kind="key", code=116))
+                    events = c.bus.subscribe()
+                    c.remap()
+                    try:
+                        self.assertTrue(entered.wait(3))
+                        self.assertTrue(c.map_running)
+                        self.assertEqual(c.input_on, active)
+                        self.assertEqual(c.keep_awake, active)
+                        self.assertEqual(pc.Controller(None, pc.Bus()).input_on, active)
+                        self.assertTrue(c.actions.empty())
+                        during = c.input_epoch
+                        for action in (self.wheel, {"kind": "wake"}, {"kind": "key", "code": 116}):
+                            with self.assertRaises(PermissionError):
+                                c.submit(action)
+                        with self.assertRaises(PermissionError):
+                            c.ui_call("stale", 1, stale)
+                        with self.assertRaises(PermissionError):
+                            c.set_input(not active)
+                        with self.assertRaises(PermissionError):
+                            c.browse(self.key, {})
+                        if result == "cancelled":
+                            c.map_stop.set()
+                    finally:
+                        finish.set()
+                        self.assertTrue(c.remap_gate.acquire(timeout=3))
+                        c.remap_gate.release()
+                        c.bus.unsubscribe(events)
+                    self.assertFalse(c.map_running)
+                    map_updates = [json.loads(event.splitlines()[1][6:])
+                                   for event in list(events.queue) if event.startswith(b"event: map\n")]
+                    self.assertEqual([(m["running"], m["input_epoch"]) for m in map_updates],
+                                     [(True, during), (False, c.input_epoch)])
+                    self.assertEqual(c.input_on, active)
+                    self.assertEqual(pc.Controller(None, pc.Bus()).input_on, active)
+                    self.assertEqual(c.profile.commit.call_count, int(result == "success"))
+                    self.assertGreater(c.input_epoch, during)
+                    for old in (stale, dict(self.wheel, _epoch=during)):
+                        with self.assertRaises(PermissionError):
+                            c.ui_call("stale", 1, old)
+                    c.inp.send.assert_not_called()
+                    if active:
+                        c.submit(self.wheel)
+                        self.assertTrue(c.accepts_input(c.actions.get_nowait()))
+                    else:
+                        self.assertIsNotNone(c.browse(self.key, {}))
 
     def test_status(self):
         self.m.learn_move(self.key,'go:devices:0',self.key)

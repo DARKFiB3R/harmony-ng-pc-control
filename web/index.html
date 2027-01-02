@@ -37,6 +37,7 @@
     <div class="mapline" id="map-line" hidden><span class="k">Map</span> <span class="dot">●</span> <span id="map-text"></span> · <button class="link" id="map-stop">Stop</button>
       <div class="bar"><i id="map-bar"></i></div></div>
 
+    <div id="remote-sections">
     <div class="panel" id="remote-controls">
       <h3 data-key="Control">Remote controls <span id="view-now"></span></h3>
       <div class="btns">
@@ -61,7 +62,7 @@
         <button class="btn" id="b-go" aria-description="Jump straight to the selected screen on the remote.">Open</button>
         </div>
         <div class="shot-split">
-          <button class="btn" id="b-shot">◉ Save screenshot</button>
+          <button class="btn" id="b-shot" disabled>◉ Save screenshot</button>
           <button class="btn" id="shot-options" popovertarget="shot-menu" aria-label="Screenshot options" title="Screenshot options">▾</button>
           <div id="shot-menu" popover aria-label="Screenshot options" role="group">
             <button data-scale="1" aria-pressed="true">1× <span>240 × 320 px</span></button>
@@ -72,7 +73,7 @@
             <button id="shot-open">Open screenshots folder</button>
           </div>
         </div>
-        <button class="btn" id="b-copy">⧉ Copy screenshot</button>
+        <button class="btn" id="b-copy" disabled>⧉ Copy screenshot</button>
         <button class="btn" id="b-refresh">↻ Refresh screen</button>
       </div>
       <section class="hub-services" aria-label="Hub services">
@@ -95,25 +96,10 @@
       </section>
     </div>
 
-    <div class="panel sized" id="gesture-panel">
-      <h3>Gesture log <span>Latest 200 · newest first</span></h3>
-      <div class="scroll-table" id="gestures-box">
-      <table>
-        <thead><tr><th>#</th><th>what</th><th>where</th><th>ms</th><th>ack</th><th>view after</th><th>receipt</th></tr></thead>
-        <tbody id="gestures"></tbody>
-      </table>
-      </div>
-    </div>
-
-    <div class="panel sized" id="log-panel">
-      <h3>System log <span><button class="link" id="b-uilog">Show remote_ui log</button> · <button class="link" id="b-clear">Clear</button></span></h3>
-      <div class="log" id="log"></div>
-    </div>
-
     <details class="sec" id="map-sec">
       <summary>Screen settings <b id="map-sum"></b></summary>
-      <div class="sec-head btns"><button class="btn primary" id="map-run" title="Switch to Safe, read changed display files from the 950 and rebuild the local UI cache.">Remap</button><button class="btn" id="map-forget">Forget the map</button>
-        <span class="hint">Remap switches to Safe and stays there. It reads the 950 over USB and simulates navigation locally. You can navigate the cached UI while disconnected.</span></div>
+      <div class="sec-head btns"><button class="btn primary" id="map-run" title="Read changed display files from the 950 and rebuild the local UI cache.">Remap</button><button class="btn" id="map-forget">Forget the map</button>
+        <span class="hint">Remap pauses interaction while it reads the 950 over USB. Your Remote input setting is preserved. Use Safe to navigate the cached UI while disconnected.</span></div>
       <div class="sec-body scroll-table">
         <table><thead><tr><th>page</th><th>stored</th><th></th></tr></thead><tbody id="map-pages"></tbody></table>
       </div>
@@ -161,6 +147,22 @@
             </span></div>
         </div>
       </details>
+    </div>
+
+    <div class="panel sized" id="gesture-panel">
+      <h3>Gesture log <span>Latest 200 · newest first</span></h3>
+      <div class="scroll-table" id="gestures-box">
+      <table>
+        <thead><tr><th>#</th><th>what</th><th>where</th><th>ms</th><th>ack</th><th>view after</th><th>receipt</th></tr></thead>
+        <tbody id="gestures"></tbody>
+      </table>
+      </div>
+    </div>
+
+    <div class="panel sized" id="log-panel">
+      <h3>System log <span><button class="link" id="b-uilog">Show remote_ui log</button> · <button class="link" id="b-clear">Clear</button></span></h3>
+      <div class="log" id="log"></div>
+    </div>
     </div>
     </div>
 

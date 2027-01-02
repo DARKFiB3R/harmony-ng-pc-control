@@ -5,10 +5,10 @@ These files are build inputs only and are left out of the release ZIP.
 
 | | |
 |---|---|
-| Source | harmony-ng `c78ec955ff95632569ba41450a16ccb003c09aed` ("Settings swipes step from the focus shown before the touch"), branch `handset/main-port` on DARKFiB3R/harmony-ng |
+| Source | harmony-ng `83d0b9b59c4cf87f03b92955616c702512320658` ("fix(rf): move the home grid to free RF numbers and complete its API docs"), branch `feat/menu-styles` on DARKFiB3R/harmony-ng |
 | Compiler | GCC Ubuntu 13.3.0-6ubuntu2~24.04.2 (WSL Ubuntu 24.04, native x86-64) |
-| Staging path | `/tmp/ngpc-neon.rdtcfAFZ` (gcc embeds it in `__FILE__` strings, so a rebuild must reuse it) |
-| Expected SHA-256 | `915223ecbf7cdeed0b02bf770b4380a365b87a5200842d54662c6e674f1948a2` |
+| Staging path | `/tmp/ngpc-neon.8gP8NoKr` (gcc embeds it in `__FILE__` strings, so a rebuild must reuse it) |
+| Expected SHA-256 | `281147bb1b74af07d00f6e88553bd8c98db93cf2bdc349dda75b92c3d29817f8` |
 
 ## Files
 
@@ -30,7 +30,7 @@ bash tools/sim950/rebuild-sim950.sh /path/to/harmony-ng
 If the harmony-ng checkout is a Windows git worktree, WSL's git can't open it. Make the archive on Windows and pass the tar instead:
 
 ```sh
-git -C <harmony-ng checkout> archive -o src.tar c78ec955ff95632569ba41450a16ccb003c09aed   # Windows
+git -C <harmony-ng checkout> archive -o src.tar 83d0b9b59c4cf87f03b92955616c702512320658   # Windows
 bash tools/sim950/rebuild-sim950.sh /mnt/c/.../src.tar                                      # WSL
 ```
 

@@ -1,19 +1,19 @@
 #!/bin/bash
-# Rebuild offline950/sim950 from Harmony-NG c78ec955f with the scripts in this folder,
+# Rebuild offline950/sim950 from Harmony-NG 83d0b9b59 with the scripts in this folder,
 # and check the result byte for byte against the committed binary.
 #
 # Run inside WSL (Ubuntu 24.04, GCC 13.3.0-6ubuntu2~24.04.2):
-#   bash tools/sim950/rebuild-sim950.sh <harmony-ng checkout, or a tar of `git archive c78ec955f`>
+#   bash tools/sim950/rebuild-sim950.sh <harmony-ng checkout, or a tar of `git archive 83d0b9b59`>
 #
 # Pass the tar when the checkout is a Windows git worktree, which WSL's git can't open.
 # Reads the source and this folder; writes only under /tmp, and removes it at the end unless KEEP=1.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRC="$1"
-COMMIT=${COMMIT:-c78ec955ff95632569ba41450a16ccb003c09aed}
+COMMIT=${COMMIT:-83d0b9b59c4cf87f03b92955616c702512320658}
 EXPECT="$HERE/../../offline950/sim950"
 # gcc embeds the staging path in __FILE__ strings, so reuse the path of the original build.
-D=/tmp/ngpc-neon.rdtcfAFZ
+D=/tmp/ngpc-neon.8gP8NoKr
 [ -e "$D" ] && { echo "refusing: $D exists"; exit 2; }
 B=$(mktemp -d /tmp/ngpc-rebuild.XXXXXXXX)
 cleanup() { rc=$?; [ "${KEEP:-0}" = 1 ] || rm -rf "$B" "$D"; exit $rc; }

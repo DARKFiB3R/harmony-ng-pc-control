@@ -806,11 +806,16 @@ class Controller:
         self.bus.publish("status", {"status": status, "detail": detail, "hello": self.hello})
 
     def snapshot(self):
+        mapping = {k: v for k, v in self.map_status().items() if k != "pages_list"} if self.map else None
+        with self.input_gate:
+            input_on, input_epoch, keep_awake = self.input_on, self.input_epoch, self.keep_awake
+            if mapping is not None:
+                mapping.update(running=self.map_running, input_epoch=input_epoch)
         return {"status": self.status, "hello": self.hello, "settings": self.settings,
                 "default_shots_dir": str(SHOTS),
-                "keep_awake": self.keep_awake, "input_on": self.input_on, "input_epoch": self.input_epoch, "state": self.state,
+                "keep_awake": keep_awake, "input_on": input_on, "input_epoch": input_epoch, "state": self.state,
                 "frame": dict(self.frame_meta, seq=self.frame_seq) if self.frame else None,
-                "map": {k: v for k, v in self.map_status().items() if k != "pages_list"} if self.map else None,
+                "map": mapping,
                 "pc_load": watch_load.last, "irq_s": self.irq_s, "irq_high": self.irq_high >= 2, "destinations": list(DESTINATIONS), "keys": KEYS}
 
     def save_settings(self):
@@ -1232,17 +1237,23 @@ class Controller:
             self._set_input_locked(enabled)
 
     def _set_input_locked(self, enabled):
-        if enabled and self.map_running:
-            raise PermissionError("Wait for Remap to finish before selecting Active.")
-        if enabled == self.input_on and not self.map_running:
+        if enabled == self.input_on:
             return
+        if self.map_running:
+            raise PermissionError("Wait for Remap to finish before changing Remote input.")
         self.input_on = enabled
+        if not enabled:
+            self.keep_awake = False
+        self._discard_input_locked()
+        if self.settings["input_on"] != enabled:
+            self.settings["input_on"] = enabled
+            self.save_settings()
+
+    def _discard_input_locked(self):
         self.input_epoch += 1
         self.command_preview = None
         self.preview_art.clear()
-        if not enabled:
-            self.keep_awake = False
-            self.settled_evt.set()
+        self.settled_evt.set()
         # Invalidate dequeued actions at the final write gate and free pending slots.
         while True:
             try:
@@ -1252,20 +1263,22 @@ class Controller:
             if pending is None:
                 self.actions.put_nowait(None)
                 break
-        if self.settings["input_on"] != enabled:
-            self.settings["input_on"] = enabled
-            self.save_settings()
 
     def accepts_input(self, action):
         return self.input_on and not self.map_running and action.get("_epoch", self.input_epoch) == self.input_epoch
 
     def browse(self, src, action):
         """The saved LCD has no input channel, including when a request arrives late."""
+        if self.map_running:
+            raise PermissionError("Wait for Remap to finish before browsing saved pages.")
         if self.input_on or not self.map:
             raise PermissionError("Saved pages require Safe mode.")
+        epoch = self.input_epoch
         # A clean install can render a local backup before learning any pages.
         if self.profile and not self.profile.stamp and not src and not action:
             with self.remap_gate:
+                if epoch != self.input_epoch:
+                    raise PermissionError("Remote input availability changed. Try browsing again.")
                 if not self.profile.stamp and (not self.profile.root.exists() or self.map.counts()["pages"]):
                     root = self.settings.get("backup_root") or backups.DEFAULT_ROOT
                     if self.profile.upgrade_grid(root, self.theme):
@@ -1275,8 +1288,8 @@ class Controller:
                 raise ValueError("Expected a local gesture")
             with self.profile.lock:
                 with self.input_gate:
-                    if self.input_on:
-                        raise PermissionError("Choose Safe to browse.")
+                    if self.input_on or self.map_running or epoch != self.input_epoch:
+                        raise PermissionError("Saved pages require Safe mode with no Remap running.")
                 return self.profile.render(action)
         if not isinstance(action, dict):
             raise ValueError("Expected a saved move")
@@ -1353,6 +1366,8 @@ class Controller:
         if action.get("kind") == "map":
             raise PermissionError("Mapping never enters the live action queue.")
         with self.input_gate:
+            if self.map_running:
+                raise PermissionError("Remote input is paused during Remap.")
             if not self.accepts_input(action):
                 raise PermissionError("Remote input is Safe or the mode has changed.")
             try:
@@ -1565,10 +1580,12 @@ class Controller:
             counts = {"pages": 0,"moves":0}
         elif local and (local.stale or self.map_note):
             reasons = [local.stale or self.map_note]
+        with self.input_gate:
+            running, input_epoch = self.map_running, self.input_epoch
         return dict(counts, offline=local.summary() if local else None, theme=self.theme,
                     theme_pages=len(mine), stale=stale_ui + stale_hub, pages_list=mine,
                     reasons=reasons, later=self.remap_later == reasons and bool(reasons),
-                    running=self.map_running, destinations=3)
+                    running=running, input_epoch=input_epoch, destinations=3)
 
     def publish_map(self):
         if self.map:
@@ -1619,15 +1636,23 @@ class Controller:
         try:
             with self.input_gate:
                 self.map_running = True
-                self._set_input_locked(False)
+                self._discard_input_locked()
                 self.map_stop.clear()
-            self.bus.publish("settings", dict(input_on=False, keep_awake=False, input_epoch=self.input_epoch))
             self.publish_map()
             threading.Thread(target=self.map_ui, name="remap-local", daemon=True).start()
         except Exception:
-            self.map_running=False
-            self.remap_gate.release()
+            self.finish_remap()
             raise
+
+    def finish_remap(self):
+        try:
+            with self.input_gate:
+                self.input_epoch += 1
+                self.map_running = False
+                self.remap_later = None
+            self.publish_map()
+        finally:
+            self.remap_gate.release()
 
     def map_ui(self):
         def progress(label):
@@ -1635,7 +1660,7 @@ class Controller:
 
         def publish(stamp,path,worker):
             with self.input_gate:
-                if self.input_on or self.map_stop.is_set() or self.stop.is_set() or not self.connected:
+                if self.map_stop.is_set() or self.stop.is_set() or not self.connected:
                     raise RuntimeError("Remap cancelled")
                 if (self.hub_digest,self.theme) != (hub,theme):
                     raise RuntimeError("Sync changed during Remap. Retry when the 950 settles.")
@@ -1653,12 +1678,11 @@ class Controller:
             self.map_note = error
             self.log("warn",error)
         finally:
-            self.map_running = False
-            self.remap_later = None
-            self.remap_gate.release()
-            self.bus.publish("map_progress",dict(running=False, i=1,n=1,stopped=bool(error),
-                                                  message=self.map_note, offline=True))
-            self.publish_map()
+            try:
+                self.bus.publish("map_progress",dict(running=False, i=1,n=1,stopped=bool(error),
+                                                      message=self.map_note, offline=True))
+            finally:
+                self.finish_remap()
 
     def start_prediction(self, action):
         """Show what this action led to last time, or that the window is waiting, before it runs."""
@@ -1850,13 +1874,15 @@ class Controller:
 
     def keep_awake_loop(self):
         while not self.stop.wait(5):
-            if (self.input_on and self.keep_awake and self.connected and self.status == "online" and self.actions.empty() and
+            epoch = self.input_epoch
+            if (self.input_on and not self.map_running and self.keep_awake and self.connected and self.status == "online" and self.actions.empty() and
                     time.monotonic() - self.last_action_at > 10):
-                self.last_action_at = time.monotonic()
                 try:
-                    self.submit({"kind": "wake", "quiet": True})
+                    self.submit({"kind": "wake", "quiet": True, "_epoch": epoch})
                 except PermissionError:
                     pass
+                else:
+                    self.last_action_at = time.monotonic()
 
 
 # ------------------------------------------------------------------ HTTP
@@ -1991,12 +2017,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._host_ok() or not self._token_ok({}):
             return self._send(403, {"error": "forbidden"})
+        path = urllib.parse.urlsplit(self.path).path
+        cached_frame = None
         try:
             length = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(min(length, 65536)) or b"{}")
+            if path == "/api/shot" and self.headers.get_content_type() == "application/octet-stream":
+                if not 0 <= length <= W * H * 2:
+                    return self._send(400, {"error": "Expected a 240 × 320 cached LCD frame."})
+                cached_frame = self.rfile.read(length)
+                if len(cached_frame) != W * H * 2:
+                    return self._send(400, {"error": "Expected a 240 × 320 cached LCD frame."})
+                body = {}
+            else:
+                body = json.loads(self.rfile.read(min(length, 65536)) or b"{}")
         except ValueError:
             return self._send(400, {"error": "bad json"})
-        path = urllib.parse.urlsplit(self.path).path
         ctl = self.ctl
         try:
             if path == "/api/hub/services" and self.backups:
@@ -2157,13 +2192,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self._send(409, {"error": f"Could not open screenshots folder: {exc}"})
                 return self._send(200, {"ok": True})
             if path == "/api/shot":
-                if ctl.frame is None:
+                frame = cached_frame if cached_frame is not None else ctl.frame
+                if frame is None:
                     raise PermissionError("no frame yet")
                 scale = body.get("scale", int(ctl.settings["shot_scale"]))
                 if type(scale) is not int or scale not in (1, 2, 3):
                     raise ValueError("choose a screenshot size of 1×, 2× or 3×")
                 try:
-                    out = save_lcd_shot(ctl.frame, Path(ctl.settings["shots_dir"] or SHOTS), scale)
+                    out = save_lcd_shot(frame, Path(ctl.settings["shots_dir"] or SHOTS), scale,
+                                        cached=cached_frame is not None)
                 except OSError as exc:
                     return self._send(409, {"error": f"Could not save screenshot: {exc}. Check the folder in Tools."})
                 ctl.log("info", f"saved {out}")
@@ -2380,12 +2417,12 @@ def windowless_python():
     return w if w.is_file() else exe
 
 
-def save_lcd_shot(frame, folder, scale=1):
-    """Save the remote's screen as the window last received it (no extra capture on the remote):
+def save_lcd_shot(frame, folder, scale=1, *, cached=False):
+    """Save the selected LCD frame:
     a PNG at 1, 2 or 3 times its real 240x320 size, named by time, in `folder` (made if needed)."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    stem = time.strftime("950-%Y%m%d-%H%M%S")
+    stem = time.strftime(("950-cached-" if cached else "950-") + "%Y%m%d-%H%M%S")
     png = rgb565_to_png(frame, scale)
     n = 1
     while True:

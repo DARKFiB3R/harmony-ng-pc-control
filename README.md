@@ -8,7 +8,7 @@ Two modes are available:
 - **Safe:** Explore all screens and menus offline via a mapped copy of your interface—without sending commands to your devices or triggering Activities *(or switch to **Watch live** for view-only mirroring of the connected remote)*.
 
 
-**[Download ng·pc v2.0.2 for Windows](https://github.com/DARKFiB3R/harmony-ng-pc-control/releases/tag/v2.0.2)** · **[User guide](docs/user-guide.md)** · **[Feature List](#feature-list)**
+**[Download ng·pc v2.0.3 for Windows](https://github.com/DARKFiB3R/harmony-ng-pc-control/releases/tag/v2.0.3)** · **[User guide](docs/user-guide.md)** · **[Feature List](#feature-list)**
 
 ## Quick start
 
@@ -47,7 +47,7 @@ Use **Remote input** to switch modes. ng·pc remembers the selection across rest
 <summary><strong>View Cached Navigation & Remap details</strong></summary>
 
 1. Let the 950 sync with the Hub, then connect it by USB. On **Remote**, open **Screen settings** and choose **Remap**.
-2. Remap switches to **Safe** and stays there while ng·pc reads the remote’s configuration and changed display files over USB. Wait for the **CACHED** badge before unplugging the remote.
+2. Remap pauses interaction while ng·pc reads the remote’s configuration and changed display files over USB. Once mapping finishes, choose **Safe** if needed and wait for the **CACHED** badge before unplugging the remote.
 3. Explore the mapped screens and menus offline. Taps, swipes and key presses stay on the PC, so they can’t send device commands or start Activities. If a page is missing, reconnect the 950 and run **Remap** after syncing.
 
 In **Safe**, choose **Watch live** to see the connected remote or **Navigate cached UI** to return to the map.
@@ -151,7 +151,7 @@ Everything below is in place today.
 **The remote and the Hub**
 - SSH uses Harmony-NG's own owner key, and the remote's identity is checked against Harmony-NG's own records of it. If a remote's key ever changes, ng·pc stops and explains why, and connects again only once you say it's your remote.
 - Nothing is written to the remote: remote control uses the firmware's own client, and backups only read.
-- **Remote input** defaults to **Safe** on first use. If you close ng·pc in **Active**, it reopens in **Active**. Switch to **Safe** to discard pending input and turn off **Keep awake**. Remap locks input in Safe while reading over USB and saves Safe as the current mode. **Hub services** controls the Hub independently in either mode.
+- **Remote input** defaults to **Safe** on first use. If you close ng·pc in **Active**, it reopens in **Active**. Switch to **Safe** to discard pending input and turn off **Keep awake**. Remap temporarily blocks input and preserves the current mode. **Hub services** controls the Hub independently in either mode.
 
 **GitHub**
 - The GitHub page inside ng·pc is Microsoft's WebView2, the engine inside Edge, so GitHub's own protections apply unchanged. Your password and codes go straight to GitHub, and ng·pc never sees them.

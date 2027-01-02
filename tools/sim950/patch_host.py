@@ -17,7 +17,7 @@ logic+=r'''
     if(g_settings_subview==SETTINGS_VIEW_DISPLAY && idx==SETTINGS_DISPLAY_THEME){g_settings_subview=SETTINGS_VIEW_THEME_SCHEDULE;g_selected_sub_item=0;} else if(g_settings_subview==SETTINGS_VIEW_POWER && idx==SETTINGS_POWER_SUSPEND_ITEM){
         g_settings_subview=SETTINGS_VIEW_SUSPEND;g_selected_sub_item=0;
     } else if(g_settings_subview==SETTINGS_VIEW_THEME_SCHEDULE && (idx==1||idx==2)){
-        settings_open_theme_picker(idx==SETTINGS_COLOUR?THEME_PICK_COLOUR:THEME_PICK_GRAPHIC);
+        settings_open_theme_picker(idx);
     } else if(g_settings_subview==SETTINGS_VIEW_UPDATE){
         show_notice("Update blocked offline",1200);
     } else show_notice("Offline preview",1000);
@@ -25,8 +25,7 @@ logic+=r'''
 i=s.index('void execute_settings_action(')
 j=s.index('API void setup(',i)
 s=s[:i]+'void execute_settings_action(int idx){\n    g_screen_dirty=true;\n'+logic+'\n}\n'+s[j:]
-s=s.replace('return -1; /* stub */','return -1; /* stub */')
-h.write_text(s)
+h.write_text("#include <cc2544_fw.h>\n" + s)
 conf=r/'remote_config.c'
 s=conf.read_text().replace('fopen(SETTINGS_CONFIG_FILE, "r")','fopen("./data/remote_settings.conf", "r")')
-conf.write_text(s)
+conf.write_text(s.replace('"/data/assets/custom/', '"./data/assets/custom/'))

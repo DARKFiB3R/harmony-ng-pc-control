@@ -29,8 +29,8 @@ Click to tap, hold for a long press, drag or flick to swipe, and use the wheel t
 On Windows, local simulation requires WSL 2 with x86-64 Ubuntu installed as `Ubuntu`. Automatic handset detection and clearly named simulator folders for each model are planned for a future release.
 
 1. Let your 950 finish syncing with the Hub, then connect it over USB.
-2. Open **Remote → Screen settings → Remap**. ng·pc switches to **Safe**, reads changed display files and verifies the new cache. You can skip making a manual backup.
-3. Wait for **Cached** to appear. ng·pc stays in **Safe** after Remap. You can now unplug the remote and try taps, swipes and keys locally. Simulated actions stay on the PC.
+2. Open **Remote → Screen settings → Remap**. ng·pc pauses interaction, reads changed display files and verifies the new cache. Your Remote input setting is preserved. You can skip making a manual backup.
+3. Once mapping finishes, select **Safe** if needed. Wait for **Cached** to appear, then unplug the remote and try taps, swipes and keys locally. Simulated actions stay on the PC.
 4. After changing activities or artwork, sync the 950 and run **Remap** again. If verification fails, ng·pc keeps the previous working cache. Check USB, the owner key and Ubuntu before retrying.
 
 If you already have a local 950 backup in the configured backup folder, choose **Try local backup** in **Safe** to build the initial cache from it. **Forget the map** clears the local profile and live prediction history.

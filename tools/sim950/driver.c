@@ -36,6 +36,7 @@ int main(void){
 
     setup("theme-neon","theme","xlarge","en",0,0,0);
     load_settings_conf();
+    load_rf_config();
     load_wallpaper_asset();
     render_screen();
     char line[1024];
@@ -80,8 +81,21 @@ int main(void){
         fprintf(pipeOut,"%.*s,\"settings\":%d,\"category\":%d,\"item\":%d,\"command\":%d,\"num\":%d,\"fav\":%d,\"devices\":%d,\"activityCount\":%d,\"rows\":%d,\"rfDropped\":%u,\"help\":%d,\"sleep\":%d,\"physical\":%d,\"allPages\":%d,\"notice\":%d,\"cfg\":%d,\"theme\":\"%s\"}\n",
             (int)strlen(state)-1,state,g_settings_subview,g_selected_category,g_selected_sub_item,g_selected_device_cmd,g_numpad_sel,g_fav_sel,g_rf_device_count,g_activity_count,
             g_current_view==VIEW_DEVICE_BROWSER?browser_item_count():g_current_view==VIEW_DEVICES?get_active_dev_cmd_count():g_current_view==VIEW_SETTINGS?get_settings_sub_count():0,
-            discarded,ui_help_active(),ui_sleep_active(),g_physical_nav_enabled,g_swipe_all_pages,!!g_notice_until_ms,0,g_theme.name);
+            discarded,ui_help_active(),ui_sleep_active(),g_physical_nav_enabled,0,!!g_notice_until_ms,0,g_theme.name);
         fwrite(panel,1,153600,pipeOut);fflush(pipeOut);
     }
     return 0;
 }
+void ui_ir_learn_open(void) {}
+void ui_ir_learn_close(void) {}
+void ui_ir_learn_info(ir_learn_info_t *info) { memset(info, 0, sizeof(*info)); }
+int ui_ir_learn_button_count(void) { return 1; }
+void rf_np_fold_text(char *dst, size_t size, const char *src) {
+    if (dst && size) snprintf(dst, size, "%s", src ? src : "");
+}
+void ui_apps_close(void) {}
+void ui_apps_handle_tap(int x, int y) {}
+void remote_plugin_app_leave(void) {}
+int remote_plugin_app_launch(const char *id, int entry, const char *args, bool from_hub) { return -1; }
+
+int rf_send_media_control(uint8_t control, uint8_t act_flags, int32_t value) { return 0; }

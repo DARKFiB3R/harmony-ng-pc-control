@@ -10,4 +10,6 @@ trap 'rm -rf -- "$session"' EXIT
 tar --no-same-owner --no-same-permissions -xf "$NGPC_PROFILE" -C "$session"
 cd "$session"
 tar -xzf "$(dirname "$exe")/stock.tgz"
-"$exe"
+# Run the renderer from the Linux filesystem alongside its profile.
+install -m 700 -- "$exe" ./sim950
+./sim950

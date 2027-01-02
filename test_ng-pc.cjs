@@ -12,6 +12,7 @@ function el(id) {
   return nodes.get(id);
 }
 const w={
+  mapEvent:noop,
   location:{search:'?t=trial'}, URLSearchParams,
   document:{getElementById:el,createElement:el},
   ImageData:class {constructor(){this.data=new Uint8Array(240*320*4)}},
@@ -168,4 +169,55 @@ function flush() {
  assert.equal(sent.length,45);
  assert.equal(sent.at(-1)[0],'/api/act');
  console.log('PASS cached arrow keydown and repeat, live keyup');
+ const loader = {hidden:true};
+ lcd.parentElement.querySelector = selector => selector === '.map-loader' ? loader : null;
+ run("ui.inputReady=true;ui.inputEpoch=3;ui.mapCounts={running:false,input_epoch:3,theme_pages:1}");
+ listeners.keydown.f(arrow);
+ pointer('pointerdown',30,50);
+ assert(wheel(120));
+ run("updateMap({running:true,input_epoch:4,theme_pages:1})");
+ assert.equal(loader.hidden,false);
+ assert.equal(el('pred-text').textContent,'Mapping in progress');
+ assert.equal(el('m-screen').textContent,'Mapping');
+ for (const id of ['sw-input','b-wake','sw-awake','b-go']) assert.equal(el(id).disabled,true);
+ assert.equal(run('ui.inputOn'),true);
+ assert.equal(timers.size,0);
+ run("act({kind:'wake'});showState({view:'devices',screen_on:false})");
+ assert.equal(loader.hidden,false);
+ assert(wheel(120));
+ pointer('pointerdown',30,50);
+ run("updateMap({running:false,input_epoch:5,theme_pages:1})");
+ assert.equal(loader.hidden,false);
+ run("act({kind:'wake'})");
+ pointer('pointerup',30,50);
+ listeners.keyup.f(arrow);
+ assert.equal(sent.length,45);
+ run("completeRemapLoop()");
+ assert.equal(loader.hidden,true);
+ assert.equal(el('m-screen').textContent,'off');
+ for (const id of ['sw-input','b-wake','sw-awake','b-go']) assert.equal(el(id).disabled,false);
+ run("act({kind:'wake'})");
+ assert.equal(sent.at(-1)[1]._epoch,5);
+ run("ui.inputOn=false;changeView(false);updateMap({running:true,input_epoch:6,theme_pages:1});completeRemapLoop()");
+ assert.equal(loader.hidden,false);
+ run("updateMap({running:false,input_epoch:7,theme_pages:1})");
+ assert.equal(loader.hidden,true);
+ assert.equal(run('saved'),false);
+ assert.equal(el('pred-text').textContent,'Safe · Watch live');
+ run("changeView(true);updateMap({running:true,input_epoch:8,theme_pages:1})");
+ await run('browseQueue');
+ assert.equal(run('saved'),false);
+ assert.equal(loader.hidden,false);
+ w.fetch = async () => ({
+   ok: true, headers: {get: key => key === 'X-Page' ? 't|devices/list0' : 'Devices'},
+   arrayBuffer: async () => new ArrayBuffer(240 * 320 * 2)
+ });
+ run("updateMap({running:false,input_epoch:9,theme_pages:1});updateMap({running:true,input_epoch:8,theme_pages:1})");
+ assert.equal(loader.hidden,false);
+ run("completeRemapLoop()");
+ await run('browseQueue');
+ assert.equal(loader.hidden,true);
+ assert.equal(run('saved'),true);
+ assert.equal(el('m-screen').textContent,'Cached');
+ console.log('PASS Remap loader, stale pointer/key/wheel cancellation, and Active and Safe view restoration');
 })().catch(e=>{console.error(e);process.exitCode=1});

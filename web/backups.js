@@ -164,6 +164,12 @@ export function mapEvent(st) {
     $('map-sum').textContent = pm.textContent = p.activities + ' activities · ' + p.devices + ' devices · ' + (p.theme || '950') + (p.stale ? ' · needs refresh' : ' · offline');
   }
   for (const id of ['map-run','remap-now','pred-remap']) $(id).disabled=!!st.running;
+  const progress = $('map-line');
+  if (st.running && progress.hidden) {
+    $('map-text').textContent = 'Mapping in progress';
+    $('map-bar').style.width = '0%';
+  }
+  progress.hidden = !st.running;
   pm.className = st.reasons.length ? 'ambc' : 'dimc';
   // Always reachable: "Remap" when something changed, "Map the UI" otherwise.
   $('pred-remap').hidden = !!st.running;

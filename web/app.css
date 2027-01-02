@@ -223,7 +223,26 @@ code { font: 11.5px Consolas, monospace; background: #262a34; padding: 0 3px; bo
 /* panels keep their height; the log gives way, and the Remote tab scrolls if the window is short */
 .tab-body > * { flex-shrink: 0; }
 
-/* Remote tab: shortcuts stay above the two scrollable history panes. */
+/* Remote tab sections */
+#remote-sections { display: flex; flex-direction: column; gap: 10px; flex: 1 0 auto; padding-bottom: 3px; }
+#remote-sections > * { position: relative; flex-shrink: 0; }
+.section-handle {
+  flex: none; display: inline-grid; place-items: center; width: 24px; height: 18px;
+  margin-left: auto; padding: 0; border: 0; border-radius: 4px;
+  color: #9eabbd; background: transparent; cursor: grab;
+}
+.section-handle::before { content: "⠿"; font-size: 16px; line-height: 1; }
+.section-handle:hover, .section-handle:focus-visible { background: #343f50; color: #fff; }
+.section-handle:active { cursor: grabbing; }
+#remote-sections h3 span + .section-handle, #map-sec b + .section-handle { margin-left: 0; }
+#remote-options summary .section-handle { float: right; }
+.section-dragging { opacity: .55; }
+#remote-sections > :is(.drop-before, .drop-after)::after {
+  content: ""; position: absolute; inset-inline: 0; height: 3px; border-radius: 2px;
+  pointer-events: none; background: #8aceff; z-index: 1;
+}
+#remote-sections > .drop-before::after { top: -5px; }
+#remote-sections > .drop-after::after { bottom: -3px; }
 #remote-controls .btns { gap: 6px; }
 #remote-controls .btns > .btn { padding-inline: 9px; white-space: nowrap; }
 #remote-controls .btn[aria-pressed] { background: #262a34; border-color: var(--line); }
