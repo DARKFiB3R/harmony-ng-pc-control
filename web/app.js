@@ -217,6 +217,8 @@ function browseSaved(action) {
   const revision = modeRevision;
   browseQueue = browseQueue.then(async () => {
     if (!saved || revision !== modeRevision) return;
+    // A previous frame may have scheduled an idle tick while this input was queued.
+    clearTimeout(offlineIdle);
     if (action && !savedKey && action.kind !== 'go') {
       throw Error('No cached screen here. Choose a mapped destination.');
     }
@@ -663,11 +665,19 @@ function attachTouch(root, el) {
 }
 
 // Listen before the shadow card. A sibling overlay may be hit instead of the canvas.
-// Limit sustained scrolling to one gesture per interval and one pending direction.
+// Only live input needs to pace gestures for the remote.
 let wheelTimer = 0, wheelNext = 0, wheelPending = 0;
 function canScrollLCD() {
   if (!ui.inputOn) return saved;
   return ui.screenOn && !['gestures', 'numpad'].includes(ui.state?.view);
+}
+
+function wheelGesture(amount, minimum) {
+  // Start inside the list and hold the endpoint to avoid a fling.
+  // These durations are simulated gesture data, not wall-clock waits.
+  const dy = Math.sign(amount) * Math.min(150, Math.max(minimum, Math.round(Math.abs(amount))));
+  const y = 160 + Math.round(dy / 2);
+  act({ kind: 'path', points: [[120, y], [120, y - dy, 100], [120, y - dy, 75]] });
 }
 
 function scrollLCD(ev) {
@@ -688,6 +698,11 @@ function scrollLCD(ev) {
     wheelSettle = setTimeout(() => settleList(), 100);
     return;
   }
+  if (saved) {
+    // The offline LCD needs a full row of travel to register a scroll.
+    wheelGesture(delta, 40);
+    return;
+  }
   if (Math.sign(delta) !== Math.sign(wheelPending)) wheelPending = 0;
   wheelPending += delta;
   if (wheelTimer) return;
@@ -698,11 +713,7 @@ function scrollLCD(ev) {
     wheelPending = 0;
     if (!amount || revision !== modeRevision || document.hidden) return;
     if (!canScrollLCD()) return;
-    // Begin in the list even over the title, clock or footer. Cross tap slop
-    // and a third of a page, then hold the last point past the velocity window.
-    const dy = Math.sign(amount) * Math.min(150, Math.max(108, Math.round(Math.abs(amount))));
-    const y = 160 + Math.round(dy / 2);
-    act({ kind: 'path', points: [[120, y], [120, y - dy, 100], [120, y - dy, 75]] });
+    wheelGesture(amount, 108);
     wheelNext = performance.now() + 340;
   };
   wheelTimer = setTimeout(flush, Math.max(24, wheelNext - performance.now()));
@@ -1669,12 +1680,14 @@ addEventListener('keydown', (e) => {
   if (!KB[k]) return;
   e.preventDefault();
   if (!e.repeat && !kbDown.has(k)) kbDown.set(k, performance.now());
+  if (saved && k.startsWith('Arrow') && kbDown.has(k)) sendKey(KB[k], 60);
 });
 addEventListener('keyup', (e) => {
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   if (!kbDown.has(k)) return;
   const ms = Math.max(60, Math.min(MAX_MS, Math.round(performance.now() - kbDown.get(k))));
   kbDown.delete(k);
+  if (saved && k.startsWith('Arrow')) return;
   sendKey(KB[k], ms);
 });
 document.addEventListener('visibilitychange', () => setSetting('visible', !document.hidden));

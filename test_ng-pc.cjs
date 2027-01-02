@@ -66,7 +66,7 @@ function flush() {
  assert.equal(el('badge').textContent,'CACHED');
  assert.equal(el('m-screen').textContent,'Cached');
  assert.equal(el('saved-view').textContent,'Watch live');
- wheel(120);flush();
+ wheel(120);assert.equal(timers.size,0);
  run("sendKey(['Volume',115],60);act({kind:'go',dest:'devices'});act({kind:'tap',x:30,y:40});onPredictEnd({id:0})");
  await run('browseQueue');
  assert.equal(sent.length,10);
@@ -114,7 +114,7 @@ function flush() {
  }
  async function turnPage(delta) {
    assert(wheel(delta));
-   flush();
+   assert.equal(timers.size,0);
    await run('browseQueue');
    const move=sent.at(-1)[1].action;
    assert.equal(move.kind,'path');
@@ -132,6 +132,40 @@ function flush() {
  }
  await turnPage(-120);
  assert.equal(sent.length,37);
+ const burst = [120, 120, -120, 1, -1];
+ for (const delta of burst) assert(wheel(delta));
+ assert.equal(timers.size,0);
+ await run('browseQueue');
+ assert.deepEqual(sent.slice(37).map(([,body])=>{
+   const points=body.action.points;
+   return points[0][1]-points.at(-1)[1];
+ }),[120,120,-120,40,-40]);
  assert(sent.slice(11).every(([,body])=>body.src==='local|sim/activities'));
- console.log('PASS offline tile taps, sparse and continuous right swipes, wheel both ways');
+ console.log('PASS offline tile taps, sparse and continuous right swipes, immediate wheel bursts and reversals');
+ w.document.body={dataset:{tab:'remote'}};
+ for(const id of ['controls-keys','jump-menu','shot']) el(id).matches=()=>false;
+ const keyboard=src.slice(src.indexOf('const KB ='),src.indexOf("document.addEventListener('visibilitychange'"));
+ run("const pendingService=null, shotMenu=$('shot');"+keyboard.replace('const kbDown = new Map();',''));
+ const arrow={key:'ArrowDown',target:{},preventDefault:noop};
+ listeners.keydown.f(arrow);
+ await run('browseQueue');
+ assert.equal(sent.at(-1)[1].action.code,108);
+ listeners.keydown.f({...arrow,repeat:true});
+ await run('browseQueue');
+ assert.equal(sent.length,44);
+ listeners.keyup.f(arrow);
+ await run('browseQueue');
+ assert.equal(sent.length,44);
+ w.fetch=async (url,options)=>{
+   sent.push([url,JSON.parse(options.body)]);
+   return {ok:true,json:async()=>({})};
+ };
+ run('ui.inputOn=true;changeView(false)');
+ listeners.keydown.f(arrow);
+ listeners.keydown.f({...arrow,repeat:true});
+ assert.equal(sent.length,44);
+ listeners.keyup.f(arrow);
+ assert.equal(sent.length,45);
+ assert.equal(sent.at(-1)[0],'/api/act');
+ console.log('PASS cached arrow keydown and repeat, live keyup');
 })().catch(e=>{console.error(e);process.exitCode=1});
